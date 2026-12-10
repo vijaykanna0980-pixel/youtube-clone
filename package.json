@@ -1,0 +1,16 @@
+{
+  "scripts": {
+    "dev": "concurrently -k -n frontend,backend \"npm run dev:frontend\" \"npm run dev:backend\"",
+    "dev:frontend": "cd YOUTUBE-CLONE\\frontend && npm run dev",
+    "dev:backend": "cd YOUTUBE-CLONE\\frontend\\backend && npm run dev"
+  },
+  "dependencies": {
+    "@google-cloud/translate": "^10.4.0",
+    "firebase": "^13.4.0",
+    "multer": "^2.5.0",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0"
+  }
+}

@@ -1,0 +1,177 @@
+
+.comments-section {
+  margin-top: 30px;
+  color: #070606;
+}
+
+.comments-section h2 {
+  margin-bottom: 20px;
+}
+
+.comment-input textarea,
+.reply-form textarea,
+.comment-item textarea {
+  width: 100%;
+  min-height: 75px;
+  padding: 12px;
+  background: #202020;
+  color: white;
+  border: 1px solid #444;
+  border-radius: 8px;
+  resize: vertical;
+}
+
+.comment-input button,
+.reply-form button,
+.comment-item button {
+  margin-top: 10px;
+  margin-right: 8px;
+  padding: 8px 14px;
+  background: #303030;
+  color: white;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.comment-input button:hover,
+.reply-form button:hover,
+.comment-item button:hover {
+  background: #e52d27;
+}
+
+.comment-sort {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  margin: 22px 0;
+}
+
+.comment-sort select {
+  padding: 8px;
+  background: #252525;
+  color: white;
+  border: 1px solid #555;
+  border-radius: 6px;
+}
+
+.comment-item {
+  padding: 18px 0;
+  border-bottom: 1px solid #333;
+}
+
+.comment-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.comment-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.comment-header small {
+  display: block;
+  color: #aaa;
+  margin-top: 4px;
+}
+
+.comment-text {
+  margin: 12px 0;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.comment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.replies {
+  margin-left: 35px;
+  border-left: 2px solid #444;
+  padding-left: 15px;
+}
+
+.comment-message {
+  color: #8bd5a8;
+  margin: 12px 0;
+}
+
+@media (max-width: 600px) {
+  .replies {
+    margin-left: 12px;
+    padding-left: 10px;
+  }
+}
+.translation-language {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 15px 0;
+}
+
+.translation-language select {
+    padding: 9px 12px;
+    border-radius: 6px;
+    background: #222;
+    color: white;
+    border: 1px solid #555;
+}
+
+.translate-button {
+    margin: 5px 0 12px;
+    padding: 7px 14px;
+    background: #315efb;
+    color: white;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.translate-button:disabled {
+    opacity: 0.6;
+    cursor: wait;
+}
+
+.translated-comment {
+    padding: 10px;
+    margin: 8px 0;
+    background: rgba(49, 94, 251, 0.12);
+    border-left: 3px solid #315efb;
+    border-radius: 5px;
+}
+.report-form {
+    margin: 12px 0;
+    padding: 15px;
+    background: #202020;
+    border: 1px solid #444;
+    border-radius: 10px;
+}
+
+.report-form h4 {
+    color: white;
+    margin-bottom: 10px;
+}
+
+.report-form select,
+.report-form textarea {
+    display: block;
+    width: 100%;
+    margin: 10px 0;
+    padding: 10px;
+    background: #292929;
+    color: white;
+    border: 1px solid #555;
+    border-radius: 6px;
+}
+
+.report-form button {
+    margin: 5px;
+    padding: 8px 12px;
+    cursor: pointer;
+}

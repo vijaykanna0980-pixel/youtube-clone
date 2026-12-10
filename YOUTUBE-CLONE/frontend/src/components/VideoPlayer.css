@@ -1,0 +1,149 @@
+.custom-player {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  background: #000;
+  border-radius: 12px;
+}
+
+.custom-player.theater {
+  position: fixed;
+  inset: 76px 0 0;
+  z-index: 90;
+  width: 100vw;
+  height: calc(100vh - 76px);
+  border-radius: 0;
+  aspect-ratio: auto;
+}
+
+.custom-player video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+  background: #000;
+  cursor: pointer;
+}
+
+.center-play-button {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 70px;
+  height: 70px;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 51, 51, 0.92);
+  color: white;
+  font-size: 26px;
+  z-index: 2;
+}
+
+.completed-label {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  padding: 8px 12px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.75);
+  color: white;
+  z-index: 3;
+}
+
+.player-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 18px 14px 10px;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.92));
+  transition: opacity 0.2s;
+  z-index: 3;
+}
+
+.player-controls.hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.player-controls.visible {
+  opacity: 1;
+}
+
+.progress-bar,
+.volume-slider {
+  accent-color: #ff3333;
+  cursor: pointer;
+}
+
+.progress-bar {
+  width: 100%;
+  margin: 0 0 8px;
+}
+
+.control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: white;
+}
+
+.control-left,
+.control-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.control-row button,
+.control-row select {
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: white;
+  min-height: 32px;
+  padding: 5px 7px;
+}
+
+.control-row button:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.control-row select {
+  background: #202020;
+  color: white;
+}
+
+.volume-slider {
+  width: 80px;
+}
+
+.player-error {
+  padding: 40px 20px;
+  border-radius: 12px;
+  background: #111;
+  color: #ff7777;
+  text-align: center;
+}
+
+@media (max-width: 650px) {
+  .custom-player {
+    border-radius: 8px;
+  }
+
+  .control-right button {
+    display: none;
+  }
+
+  .volume-slider {
+    width: 55px;
+  }
+
+  .control-left,
+  .control-right {
+    gap: 5px;
+  }
+}
