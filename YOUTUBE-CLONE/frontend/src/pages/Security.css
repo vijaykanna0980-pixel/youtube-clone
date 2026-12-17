@@ -1,0 +1,164 @@
+.security-page {
+    width: min(100%, 980px);
+    margin: 0 auto;
+    padding: 18px 0 50px;
+    color: var(--text);
+    text-align: left;
+}
+
+.security-page-header {
+    margin-bottom: 24px;
+}
+
+.security-page-header h1,
+.security-auth-card h1 {
+    margin: 6px 0 10px;
+    color: var(--text);
+    font-size: 30px;
+    letter-spacing: normal;
+}
+
+.security-page-header p,
+.security-panel > p,
+.security-auth-card > p {
+    color: var(--muted);
+}
+
+.security-eyebrow {
+    color: var(--accent) !important;
+    font-size: 13px;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.security-panel,
+.security-auth-card {
+    margin: 18px 0;
+    padding: 22px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+}
+
+.security-panel h2 {
+    margin-bottom: 8px;
+    color: var(--text);
+}
+
+.theme-options {
+    display: flex;
+    gap: 10px;
+    margin-top: 16px;
+}
+
+.theme-options button,
+.security-record button {
+    padding: 9px 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-hover);
+    color: var(--text);
+}
+
+.theme-options button.selected {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+.security-record-list {
+    display: grid;
+    gap: 12px;
+    margin-top: 16px;
+    list-style: none;
+}
+
+.security-record {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 20px;
+    padding: 15px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg);
+}
+
+.security-record strong {
+    color: var(--text);
+}
+
+.security-record p {
+    margin-top: 5px;
+    color: var(--muted);
+    font-size: 14px;
+}
+
+.security-record-note,
+.security-error {
+    color: #fb7185 !important;
+}
+
+.security-message {
+    margin: 14px 0;
+    color: #4ade80;
+}
+
+.security-auth-card {
+    width: min(100%, 500px);
+    margin: 50px auto;
+}
+
+.security-otp-form {
+    display: grid;
+    gap: 10px;
+    margin-top: 18px;
+}
+
+.security-otp-form label {
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.security-otp-form input {
+    width: 100%;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+}
+
+.security-otp-form button {
+    margin-top: 5px;
+}
+
+.security-link-button {
+    margin: 14px 14px 0 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+}
+
+.security-link-button:disabled,
+.theme-options button:disabled,
+.security-record button:disabled {
+    cursor: wait;
+    opacity: 0.6;
+}
+
+@media (max-width: 650px) {
+    .security-page {
+        padding: 8px 0 30px;
+    }
+
+    .security-panel,
+    .security-auth-card {
+        padding: 16px;
+    }
+
+    .security-record {
+        flex-direction: column;
+    }
+}

@@ -20,11 +20,19 @@ const categories = [
   "Travel"
 ];
 
+const moodMixes = [
+  { label: "Focus & learn", category: "Education", symbol: "⌘" },
+  { label: "Feel-good", category: "Music", symbol: "♫" },
+  { label: "Get curious", category: "Technology", symbol: "✦" },
+  { label: "Surprise me", category: "random", symbol: "↗" }
+];
+
 function Home() {
   const [videos, setVideos] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeCategory, setActiveCategory] = useState("All");
+  const [activeMood, setActiveMood] = useState("");
 
   // Load videos
   const loadVideos = async (category = "All") => {
@@ -58,12 +66,22 @@ function Home() {
 
   // Category selection
   const handleCategory = (category) => {
+    setActiveMood("");
     setActiveCategory(category);
     loadVideos(category);
   };
 
+  const handleMood = (mood) => {
+    const category = mood.category === "random"
+      ? categories[1 + Math.floor(Math.random() * (categories.length - 1))]
+      : mood.category;
+    setActiveMood(mood.label);
+    setActiveCategory(mood.label);
+    loadVideos(category);
+  };
+
   return (
-    <main className="home-page">
+    <div className="home-page">
 
       {/* HERO SECTION */}
       <section className="home-hero">
@@ -75,14 +93,14 @@ function Home() {
           </span>
 
           <h1>
-            Discover.
+            Find your next
             <br />
-            <span>Watch.</span> Experience.
+            <span>favorite.</span>
           </h1>
 
           <p>
-            Explore amazing videos, discover new creators
-            and experience entertainment without limits.
+            Fresh videos, inspiring creators, and stories worth sharing.
+            Find something you love on PlayTime.
           </p>
 
           <div className="hero-actions">
@@ -104,6 +122,40 @@ function Home() {
           <div className="hero-glow"></div>
         </div>
 
+      </section>
+
+      <section className="home-studio-callout" aria-label="AI Sound Studio">
+        <div>
+          <span className="studio-eyebrow">✦ NEW CREATIVE TOOL</span>
+          <h2>Make your next video sound unforgettable.</h2>
+          <p>Compose music, generate effects, or create narration with AI.</p>
+        </div>
+        <Link className="studio-primary-button" to="/studio">Open Sound Studio <span>→</span></Link>
+      </section>
+
+      <section className="mood-section" aria-label="Discover videos by mood">
+        <div className="mood-heading">
+          <div>
+            <span className="section-label">A LITTLE LESS SCROLLING, A LITTLE MORE FEELING</span>
+            <h2>Pick your mood</h2>
+          </div>
+          <p>We’ll find a corner of PlayTime for it.</p>
+        </div>
+        <div className="mood-list">
+          {moodMixes.map((mood, index) => (
+            <button
+              className={`mood-card mood-card-${index}${activeMood === mood.label ? " is-active" : ""}`}
+              disabled={loading}
+              key={mood.label}
+              onClick={() => handleMood(mood)}
+              type="button"
+            >
+              <span className="mood-symbol" aria-hidden="true">{mood.symbol}</span>
+              <span>{mood.label}</span>
+              <span className="mood-arrow" aria-hidden="true">↗</span>
+            </button>
+          ))}
+        </div>
       </section>
 
       {/* CATEGORY SECTION */}
@@ -150,7 +202,9 @@ function Home() {
             </span>
 
             <h2>
-              {activeCategory === "All"
+              {activeMood
+                ? `${activeMood} Mix`
+                : activeCategory === "All"
                 ? "Recommended Videos"
                 : activeCategory + " Videos"}
             </h2>
@@ -217,7 +271,7 @@ function Home() {
 
       </section>
 
-    </main>
+    </div>
   );
 }
 

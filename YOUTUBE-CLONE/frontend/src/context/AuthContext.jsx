@@ -1,8 +1,8 @@
-
 import {
     createContext,
     useContext,
     useEffect,
+    useRef,
     useState
 } from "react";
 
@@ -15,33 +15,49 @@ import {
 } from "firebase/auth";
 
 import { auth } from "../services/firebase";
+import { apiFetch } from "../services/apiClient";
+import { API_ORIGIN } from "../services/apiOrigin";
 
+const API = `${API_ORIGIN}/api/users`;
 const AuthContext = createContext();
 
-export function AuthProvider({ children }) {
+const applyThemeToDocument = (theme) => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+};
 
+export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [loading, setLoading] = useState(true);
+    const [sessionStatus, setSessionStatus] = useState("checking");
+    const [pendingLogin, setPendingLogin] = useState(null);
+    const [securityError, setSecurityError] = useState("");
+    const [theme, setTheme] = useState("dark");
+    const [themeSource, setThemeSource] = useState("automatic");
+    const processingRef = useRef(null);
+    const sessionResultRef = useRef(null);
+    const registeringRef = useRef(false);
+    const firebaseUserRef = useRef(null);
 
-    // Save user profile in backend
-    const syncUserProfile = async (firebaseUser, name) => {
+    const applyTheme = (nextTheme) => {
+        if (!["light", "dark"].includes(nextTheme)) return;
+        setTheme(nextTheme);
+        applyThemeToDocument(nextTheme);
+    };
 
+    const syncUserProfile = async (firebaseUser) => {
         const token = await firebaseUser.getIdToken();
-
-        const response = await fetch(
-            "http://localhost:5000/api/users/profile",
-            {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    "Authorization": `Bearer ${token}`
-                },
-                body: JSON.stringify({
-                    name: name || firebaseUser.displayName || "User",
-                    profileImage: firebaseUser.photoURL || ""
-                })
-            }
-        );
+        const response = await apiFetch(`${API}/profile`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({
+                name: firebaseUser.displayName || "User",
+                profileImage: firebaseUser.photoURL || ""
+            })
+        });
 
         if (!response.ok) {
             throw new Error("Could not save user profile");
@@ -50,58 +66,204 @@ export function AuthProvider({ children }) {
         return response.json();
     };
 
-    // Check authentication status
-    useEffect(() => {
+    const establishSession = async (firebaseUser) => {
+        if (sessionResultRef.current?.uid === firebaseUser.uid) {
+            return sessionResultRef.current.result;
+        }
+        if (processingRef.current?.uid === firebaseUser.uid) {
+            return processingRef.current.promise;
+        }
 
-        const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-            setUser(currentUser);
+        setLoading(true);
+        setSessionStatus("checking");
+        setSecurityError("");
+        firebaseUserRef.current = firebaseUser;
+
+        const promise = (async () => {
+            await syncUserProfile(firebaseUser);
+            const token = await firebaseUser.getIdToken();
+            const response = await apiFetch(`${API}/security/login`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Authorization: `Bearer ${token}`
+                },
+                body: JSON.stringify({})
+            });
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.message || "Unable to verify this login");
+
+            if (data.verificationRequired) {
+                setUser(null);
+                setPendingLogin(data);
+                setSessionStatus("verification_required");
+                sessionResultRef.current = { uid: firebaseUser.uid, result: data };
+                return data;
+            }
+
+            setPendingLogin(null);
+            setUser(firebaseUser);
+            setSessionStatus("verified");
+            applyTheme(data.themePreference);
+            setThemeSource(data.themePreferenceSource || "automatic");
+            sessionResultRef.current = { uid: firebaseUser.uid, result: data };
+            return data;
+        })();
+        processingRef.current = { uid: firebaseUser.uid, promise };
+
+        try {
+            return await promise;
+        } catch (error) {
+            setUser(null);
+            setPendingLogin(null);
+            setSessionStatus("error");
+            setSecurityError(error.message);
+            sessionResultRef.current = null;
+            throw error;
+        } finally {
+            if (processingRef.current?.promise === promise) processingRef.current = null;
             setLoading(false);
+        }
+    };
+
+    useEffect(() => {
+        const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+            if (!currentUser) {
+                firebaseUserRef.current = null;
+                processingRef.current = null;
+                sessionResultRef.current = null;
+                setUser(null);
+                setPendingLogin(null);
+                setSecurityError("");
+                setSessionStatus("signed_out");
+                setLoading(false);
+                return;
+            }
+
+            firebaseUserRef.current = currentUser;
+            if (registeringRef.current) return;
+            establishSession(currentUser).catch((error) => {
+                console.error("Could not establish a verified login session:", error);
+            });
         });
 
         return unsubscribe;
-
     }, []);
 
-    // Register user
     const register = async (name, email, password) => {
+        registeringRef.current = true;
+        let firebaseUser;
+        try {
+            const result = await createUserWithEmailAndPassword(auth, email, password);
+            firebaseUser = result.user;
+            await updateProfile(firebaseUser, { displayName: name });
+        } finally {
+            registeringRef.current = false;
+        }
 
-        const result = await createUserWithEmailAndPassword(
-            auth,
-            email,
-            password
-        );
-
-        await updateProfile(result.user, {
-            displayName: name
-        });
-
-        await syncUserProfile(result.user, name);
-
-        setUser(result.user);
-
-        return result.user;
+        return establishSession(firebaseUser);
     };
 
-    // Login user
     const login = async (email, password) => {
-
-        const result = await signInWithEmailAndPassword(
-            auth,
-            email,
-            password
-        );
-
-        await syncUserProfile(result.user);
-
-        setUser(result.user);
-
-        return result.user;
+        let result;
+        try {
+            result = await signInWithEmailAndPassword(auth, email, password);
+        } catch (error) {
+            try {
+                await apiFetch(`${API}/security/attempt`, {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ email })
+                });
+            } catch (auditError) {
+                console.error("Could not record failed sign-in attempt:", auditError);
+            }
+            throw error;
+        }
+        return establishSession(result.user);
     };
 
-    // Logout user
+    const verifyLoginOtp = async (code) => {
+        if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
+            throw new Error("Sign in again to request a verification code.");
+        }
+
+        const token = await firebaseUserRef.current.getIdToken();
+        const response = await apiFetch(`${API}/security/verify`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ challengeId: pendingLogin.challengeId, code })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Verification failed");
+
+        setPendingLogin(null);
+        setSecurityError("");
+        setSessionStatus("verified");
+        setUser(firebaseUserRef.current);
+        applyTheme(data.themePreference);
+        setThemeSource(data.themePreferenceSource || "automatic");
+        sessionResultRef.current = {
+            uid: firebaseUserRef.current.uid,
+            result: data
+        };
+        return data;
+    };
+
+    const resendLoginOtp = async () => {
+        if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
+            throw new Error("Sign in again to request a verification code.");
+        }
+
+        const token = await firebaseUserRef.current.getIdToken();
+        const response = await apiFetch(`${API}/security/resend`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ challengeId: pendingLogin.challengeId })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to resend verification code");
+        setPendingLogin((current) => ({ ...current, expiresAt: data.expiresAt }));
+        return data;
+    };
+
+    const retryLoginVerification = async () => {
+        if (!firebaseUserRef.current) return;
+        sessionResultRef.current = null;
+        return establishSession(firebaseUserRef.current);
+    };
+
+    const saveThemePreference = async (nextTheme) => {
+        if (!user) throw new Error("Sign in to save your theme preference");
+        const token = await user.getIdToken();
+        const response = await apiFetch(`${API}/preferences/theme`, {
+            method: "PATCH",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ theme: nextTheme })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to save theme preference");
+        applyTheme(data.themePreference);
+        setThemeSource(data.source || "manual");
+        return data;
+    };
+
     const logout = async () => {
         await signOut(auth);
+        firebaseUserRef.current = null;
         setUser(null);
+        setPendingLogin(null);
+        setSecurityError("");
+        setSessionStatus("signed_out");
     };
 
     return (
@@ -109,9 +271,18 @@ export function AuthProvider({ children }) {
             value={{
                 user,
                 loading,
+                sessionStatus,
+                pendingLogin,
+                securityError,
+                theme,
+                themeSource,
                 register,
                 login,
-                logout
+                logout,
+                verifyLoginOtp,
+                resendLoginOtp,
+                retryLoginVerification,
+                saveThemePreference
             }}
         >
             {children}
@@ -119,5 +290,4 @@ export function AuthProvider({ children }) {
     );
 }
 
-// Custom authentication hook
 export const useAuth = () => useContext(AuthContext);

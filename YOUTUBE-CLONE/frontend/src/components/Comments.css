@@ -145,6 +145,24 @@
     border-left: 3px solid #315efb;
     border-radius: 5px;
 }
+
+.comment-captcha {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin: 12px 0;
+    color: #fff;
+}
+
+.comment-captcha input {
+    width: 90px;
+    padding: 8px;
+    background: #202020;
+    color: white;
+    border: 1px solid #555;
+    border-radius: 6px;
+}
 .report-form {
     margin: 12px 0;
     padding: 15px;

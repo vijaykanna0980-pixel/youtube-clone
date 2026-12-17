@@ -1,0 +1,553 @@
+const crypto = require("crypto");
+const nodemailer = require("nodemailer");
+const mongoose = require("mongoose");
+const LoginChallenge = require("../models/LoginChallenge");
+const LoginEvent = require("../models/LoginEvent");
+const User = require("../models/user");
+const {
+    DEVICE_COOKIE_NAME,
+    MAX_OTP_ATTEMPTS,
+    MAX_OTP_RESENDS,
+    OTP_RESEND_DELAY_MS,
+    applyAutomaticTheme,
+    createOtp,
+    createTrustedDeviceCookie,
+    getCookieValue,
+    getLoginMetadata,
+    getOtpExpiryMinutes,
+    getTrustPeriodDays,
+    hashOtp,
+    hashSecret,
+    matchesTrustedDevice,
+    getThemeForLoginTime,
+    verifyOtpHash
+} = require("../services/loginSecurity");
+
+const failedPasswordAttempts = new Map();
+const MAX_FAILED_PASSWORD_REPORTS_PER_WINDOW = 10;
+const FAILED_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
+const MAX_LOGIN_CODES_PER_HOUR = 5;
+const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
+
+const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
+    LoginEvent.countDocuments({
+        firebaseUid,
+        status: "otp_required",
+        createdAt: { $gte: new Date(now.getTime() - LOGIN_CODE_WINDOW_MS) }
+    });
+
+const getEmailDeliveryErrorMessage = (error) => {
+    if (error.code === "LOGIN_EMAIL_NOT_CONFIGURED") {
+        return "Login verification email is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in backend/.env, then restart the backend.";
+    }
+
+    if (error.code === "EAUTH" || error.responseCode === 535) {
+        if (/gmail|googlemail/i.test(process.env.SMTP_HOST || "")) {
+            return "Gmail rejected the SMTP sign-in. Use your full Gmail address as SMTP_USER and a Google App Password (not your normal Gmail password) as SMTP_PASS. Enable 2-Step Verification, create an App Password in your Google Account, set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_FROM to the same Gmail address, then restart the backend.";
+        }
+        return "Your SMTP provider rejected the login credentials. Check SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in backend/.env. Use the provider's SMTP/app password, then restart the backend.";
+    }
+
+    if (["ETIMEDOUT", "ECONNECTION", "ESOCKET"].includes(error.code)) {
+        return "The backend could not connect to the SMTP server. Check SMTP_HOST and SMTP_PORT and confirm the server allows outbound SMTP connections.";
+    }
+
+    return "The backend could not send the login verification email. Check the SMTP settings and backend logs, then try again.";
+};
+
+const getMailer = () => {
+    const { SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
+    if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS || !SMTP_FROM) {
+        const error = new Error("Email OTP delivery is not configured on the backend");
+        error.code = "LOGIN_EMAIL_NOT_CONFIGURED";
+        throw error;
+    }
+
+    return {
+        from: SMTP_FROM,
+        transporter: nodemailer.createTransport({
+            host: SMTP_HOST,
+            port: Number(process.env.SMTP_PORT || 587),
+            secure: Number(process.env.SMTP_PORT) === 465,
+            auth: { user: SMTP_USER, pass: SMTP_PASS }
+        })
+    };
+};
+
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    "\"": "&quot;",
+    "'": "&#39;"
+})[character]);
+
+const sendOtpEmail = async (user, otp, expiryMinutes) => {
+    const { from, transporter } = getMailer();
+    await transporter.sendMail({
+        from,
+        to: user.email,
+        subject: "PlayTime login verification code",
+        text: `Your PlayTime login code is ${otp}. It expires in ${expiryMinutes} minutes. If you did not request this, secure your account immediately.`,
+        html: `<p>Hello ${escapeHtml(user.name)},</p>
+            <p>Your PlayTime login verification code is:</p>
+            <p style="font-size:24px;font-weight:bold;letter-spacing:5px">${otp}</p>
+            <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`
+    });
+};
+
+const maskEmail = (email) => {
+    const [name, domain] = String(email).split("@");
+    if (!name || !domain) return "your registered email";
+    return `${name.slice(0, 1)}${"*".repeat(Math.max(2, name.length - 1))}@${domain}`;
+};
+
+const getEventMetadata = (metadata) => ({
+    ipAddress: metadata.ipAddress,
+    browser: metadata.browser,
+    operatingSystem: metadata.operatingSystem,
+    deviceType: metadata.deviceType,
+    deviceModel: metadata.deviceModel,
+    city: metadata.city,
+    state: metadata.state,
+    country: metadata.country,
+    approximateLocation: metadata.approximateLocation
+});
+
+const setTrustedDevice = async (res, user, metadata, previousToken, now) => {
+    const deviceToken = crypto.randomBytes(32).toString("hex");
+    const tokenHash = hashSecret(deviceToken);
+    const previousHash = previousToken ? hashSecret(previousToken) : "";
+    const trustDays = getTrustPeriodDays();
+    const deviceDetails = {
+        tokenHash,
+        browser: metadata.browser,
+        operatingSystem: metadata.operatingSystem,
+        deviceType: metadata.deviceType,
+        deviceModel: metadata.deviceModel,
+        ipAddress: metadata.ipAddress,
+        city: metadata.city,
+        state: metadata.state,
+        country: metadata.country,
+        trustedAt: now,
+        expiresAt: new Date(now.getTime() + trustDays * 24 * 60 * 60 * 1000),
+        lastSeenAt: now
+    };
+    const existingDevice = user.trustedDevices.find(
+        (device) => previousHash && device.tokenHash === previousHash
+    );
+
+    if (existingDevice) Object.assign(existingDevice, deviceDetails);
+    else user.trustedDevices.push(deviceDetails);
+
+    user.trustedDevices = user.trustedDevices
+        .filter((device) => device.expiresAt > now)
+        .sort((left, right) => right.lastSeenAt - left.lastSeenAt)
+        .slice(0, 20);
+    await user.save();
+
+    const maxAge = trustDays * 24 * 60 * 60;
+    res.setHeader("Set-Cookie", createTrustedDeviceCookie(deviceToken, maxAge));
+};
+
+const startLogin = async (req, res) => {
+    try {
+        const user = await User.findOne({ firebaseUid: req.user.uid })
+            .select("+trustedDevices.tokenHash");
+        if (!user) return res.status(404).json({ message: "User profile not found" });
+
+        const now = new Date();
+        const metadata = getLoginMetadata(req);
+        const deviceToken = getCookieValue(req, DEVICE_COOKIE_NAME);
+        const deviceTokenHash = deviceToken ? hashSecret(deviceToken) : "";
+        const trustedDevice = user.trustedDevices.find(
+            (device) => device.tokenHash === deviceTokenHash
+        );
+
+        if (matchesTrustedDevice(trustedDevice, deviceTokenHash, metadata, now)) {
+            trustedDevice.lastSeenAt = now;
+            const themePreference = applyAutomaticTheme(user, now);
+            await Promise.all([
+                user.save(),
+                LoginEvent.create({
+                    firebaseUid: user.firebaseUid,
+                    status: "trusted_login",
+                    ...getEventMetadata(metadata)
+                })
+            ]);
+            return res.json({
+                verified: true,
+                themePreference,
+                themePreferenceSource: user.themePreferenceSource
+            });
+        }
+
+        const recentChallenges = await countRecentLoginCodes(user.firebaseUid, now);
+        if (recentChallenges >= MAX_LOGIN_CODES_PER_HOUR) {
+            await LoginEvent.create({
+                firebaseUid: user.firebaseUid,
+                status: "otp_rate_limited",
+                failureReason: "Login verification request limit reached",
+                ...getEventMetadata(metadata)
+            });
+            return res.status(429).json({
+                message: "Too many verification requests. Wait before trying again."
+            });
+        }
+
+        await LoginChallenge.deleteMany({ firebaseUid: user.firebaseUid, usedAt: null });
+        const loginEvent = await LoginEvent.create({
+            firebaseUid: user.firebaseUid,
+            status: "otp_delivery_pending",
+            ...getEventMetadata(metadata)
+        });
+        const otp = createOtp();
+        const otpSalt = crypto.randomBytes(16).toString("hex");
+        const expiryMinutes = getOtpExpiryMinutes();
+        const challenge = await LoginChallenge.create({
+            firebaseUid: user.firebaseUid,
+            email: user.email,
+            loginEventId: loginEvent._id,
+            otpHash: hashOtp(otp, otpSalt),
+            otpSalt,
+            expiresAt: new Date(now.getTime() + expiryMinutes * 60 * 1000),
+            lastSentAt: now
+        });
+
+        try {
+            await sendOtpEmail(user, otp, expiryMinutes);
+            await LoginEvent.updateOne(
+                { _id: loginEvent._id, status: "otp_delivery_pending" },
+                { $set: { status: "otp_required" } }
+            );
+        } catch (error) {
+            await Promise.all([
+                challenge.deleteOne(),
+                LoginEvent.updateOne(
+                    { _id: loginEvent._id },
+                    {
+                        $set: {
+                            status: "otp_delivery_failed",
+                            failureReason: error.code === "LOGIN_EMAIL_NOT_CONFIGURED"
+                                ? "Email delivery is not configured"
+                                : "Email delivery failed"
+                        }
+                    }
+                )
+            ]);
+            console.error("Unable to deliver login verification email:", error);
+            return res.status(503).json({
+                code: error.code || "LOGIN_EMAIL_DELIVERY_FAILED",
+                message: getEmailDeliveryErrorMessage(error)
+            });
+        }
+
+        return res.status(202).json({
+            verificationRequired: true,
+            challengeId: challenge._id,
+            maskedEmail: maskEmail(user.email),
+            expiresAt: challenge.expiresAt
+        });
+    } catch (error) {
+        console.error("Unable to start login verification:", error);
+        return res.status(500).json({ message: "Unable to verify this login" });
+    }
+};
+
+const verifyLoginOtp = async (req, res) => {
+    const { challengeId, code } = req.body || {};
+    if (!mongoose.isValidObjectId(challengeId)) {
+        return res.status(400).json({ message: "Invalid verification request" });
+    }
+
+    try {
+        const now = new Date();
+        const challenge = await LoginChallenge.findOneAndUpdate(
+            {
+                _id: challengeId,
+                firebaseUid: req.user.uid,
+                usedAt: null,
+                expiresAt: { $gt: now },
+                attempts: { $lt: MAX_OTP_ATTEMPTS }
+            },
+            { $inc: { attempts: 1 } },
+            { new: true }
+        );
+        if (!challenge) {
+            return res.status(400).json({
+                message: "This verification code expired or can no longer be used. Sign in again to request a new code."
+            });
+        }
+
+        const submittedCode = String(code || "");
+        const codeIsValid = /^\d{6}$/.test(submittedCode) &&
+            verifyOtpHash(submittedCode, challenge.otpSalt, challenge.otpHash);
+        if (!codeIsValid) {
+            if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
+                challenge.usedAt = now;
+                await challenge.save();
+            }
+            await LoginEvent.create({
+                firebaseUid: req.user.uid,
+                status: "otp_failed",
+                relatedEventId: challenge.loginEventId,
+                failureReason: "Incorrect verification code",
+                ...getEventMetadata(getLoginMetadata(req))
+            });
+            return res.status(400).json({
+                message: challenge.attempts >= MAX_OTP_ATTEMPTS
+                    ? "Too many incorrect codes. Sign in again to request a new code."
+                    : `Incorrect code. ${MAX_OTP_ATTEMPTS - challenge.attempts} attempt(s) remain.`
+            });
+        }
+
+        challenge.usedAt = now;
+        await challenge.save();
+        const user = await User.findOne({ firebaseUid: req.user.uid })
+            .select("+trustedDevices.tokenHash");
+        if (!user) return res.status(404).json({ message: "User profile not found" });
+
+        const metadata = getLoginMetadata(req);
+        const previousToken = getCookieValue(req, DEVICE_COOKIE_NAME);
+        const themePreference = applyAutomaticTheme(user, now);
+        await setTrustedDevice(res, user, metadata, previousToken, now);
+        await LoginEvent.create({
+            firebaseUid: user.firebaseUid,
+            status: "verified",
+            relatedEventId: challenge.loginEventId,
+            ...getEventMetadata(metadata)
+        });
+
+        return res.json({
+            verified: true,
+            themePreference,
+            themePreferenceSource: user.themePreferenceSource
+        });
+    } catch (error) {
+        console.error("Unable to verify login code:", error);
+        return res.status(500).json({ message: "Unable to verify the login code" });
+    }
+};
+
+const resendLoginOtp = async (req, res) => {
+    const { challengeId } = req.body || {};
+    if (!mongoose.isValidObjectId(challengeId)) {
+        return res.status(400).json({ message: "Invalid verification request" });
+    }
+
+    try {
+        const challenge = await LoginChallenge.findOne({
+            _id: challengeId,
+            firebaseUid: req.user.uid,
+            usedAt: null,
+            expiresAt: { $gt: new Date() }
+        });
+        if (!challenge) {
+            return res.status(400).json({ message: "This verification request expired. Sign in again." });
+        }
+        if (challenge.resendCount >= MAX_OTP_RESENDS) {
+            return res.status(429).json({ message: "No more codes can be sent for this login. Sign in again." });
+        }
+        const retryAfter = challenge.lastSentAt.getTime() + OTP_RESEND_DELAY_MS - Date.now();
+        if (retryAfter > 0) {
+            return res.status(429).json({
+                message: `Wait ${Math.ceil(retryAfter / 1000)} seconds before requesting another code.`
+            });
+        }
+
+        const user = await User.findOne({ firebaseUid: req.user.uid })
+            .select("+trustedDevices.tokenHash");
+        if (!user) return res.status(404).json({ message: "User profile not found" });
+        const otp = createOtp();
+        const otpSalt = crypto.randomBytes(16).toString("hex");
+        const now = new Date();
+        const expiryMinutes = getOtpExpiryMinutes();
+        challenge.otpSalt = otpSalt;
+        challenge.otpHash = hashOtp(otp, otpSalt);
+        challenge.attempts = 0;
+        challenge.resendCount += 1;
+        challenge.lastSentAt = now;
+        challenge.expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
+        await challenge.save();
+
+        try {
+            await sendOtpEmail(user, otp, expiryMinutes);
+        } catch (error) {
+            challenge.usedAt = new Date();
+            await challenge.save();
+            await LoginEvent.updateOne(
+                { _id: challenge.loginEventId, firebaseUid: req.user.uid },
+                {
+                    $set: {
+                        status: "otp_delivery_failed",
+                        failureReason: "Email delivery failed"
+                    }
+                }
+            );
+            console.error("Unable to resend login verification email:", error);
+            return res.status(503).json({
+                code: error.code || "LOGIN_EMAIL_DELIVERY_FAILED",
+                message: getEmailDeliveryErrorMessage(error)
+            });
+        }
+
+        return res.json({ expiresAt: challenge.expiresAt });
+    } catch (error) {
+        console.error("Unable to resend login verification:", error);
+        return res.status(500).json({ message: "Unable to resend the verification code" });
+    }
+};
+
+const recordFailedPasswordLogin = async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+        return res.status(202).json({ recorded: false });
+    }
+
+    const metadata = getLoginMetadata(req);
+    const key = hashSecret(metadata.ipAddress);
+    const now = Date.now();
+    const priorAttempts = (failedPasswordAttempts.get(key) || [])
+        .filter((timestamp) => now - timestamp < FAILED_PASSWORD_WINDOW_MS);
+    if (priorAttempts.length >= MAX_FAILED_PASSWORD_REPORTS_PER_WINDOW) {
+        return res.status(202).json({ accepted: true });
+    }
+    priorAttempts.push(now);
+    failedPasswordAttempts.set(key, priorAttempts);
+    if (failedPasswordAttempts.size > 10000) {
+        for (const [attemptKey, timestamps] of failedPasswordAttempts) {
+            if (!timestamps.some((timestamp) => now - timestamp < FAILED_PASSWORD_WINDOW_MS)) {
+                failedPasswordAttempts.delete(attemptKey);
+            }
+        }
+    }
+
+    try {
+        const user = await User.findOne({ email });
+        if (user) {
+            await LoginEvent.create({
+                firebaseUid: user.firebaseUid,
+                status: "password_failed",
+                failureReason: "Authentication failed",
+                ...getEventMetadata(metadata)
+            });
+        }
+        return res.status(202).json({ accepted: true });
+    } catch (error) {
+        console.error("Unable to record failed login attempt:", error);
+        return res.status(500).json({ message: "Unable to record login attempt" });
+    }
+};
+
+const getSecurityHistory = async (req, res) => {
+    try {
+        const [user, history] = await Promise.all([
+            User.findOne({ firebaseUid: req.user.uid }),
+            LoginEvent.find({ firebaseUid: req.user.uid })
+                .sort({ createdAt: -1 })
+                .limit(100)
+                .lean()
+        ]);
+        if (!user) return res.status(404).json({ message: "User profile not found" });
+
+        return res.json({
+            trustedDevices: user.trustedDevices
+                .filter((device) => device.expiresAt > new Date())
+                .map((device) => ({
+                    id: device._id,
+                    browser: device.browser,
+                    operatingSystem: device.operatingSystem,
+                    deviceType: device.deviceType,
+                    deviceModel: device.deviceModel,
+                    ipAddress: device.ipAddress,
+                    city: device.city,
+                    state: device.state,
+                    country: device.country,
+                    trustedAt: device.trustedAt,
+                    expiresAt: device.expiresAt,
+                    lastSeenAt: device.lastSeenAt
+                })),
+            history
+        });
+    } catch (error) {
+        console.error("Unable to load account security history:", error);
+        return res.status(500).json({ message: "Unable to load account security history" });
+    }
+};
+
+const updateThemePreference = async (req, res) => {
+    const { theme } = req.body || {};
+    if (!["automatic", "light", "dark"].includes(theme)) {
+        return res.status(400).json({ message: "Theme must be automatic, light, or dark" });
+    }
+
+    try {
+        const user = await User.findOne({ firebaseUid: req.user.uid });
+        if (!user) return res.status(404).json({ message: "User profile not found" });
+        if (theme === "automatic") {
+            user.themePreferenceSource = "automatic";
+            user.themePreference = getThemeForLoginTime();
+        } else {
+            user.themePreference = theme;
+            user.themePreferenceSource = "manual";
+        }
+        await user.save();
+        return res.json({
+            themePreference: user.themePreference,
+            source: user.themePreferenceSource
+        });
+    } catch (error) {
+        console.error("Unable to save theme preference:", error);
+        return res.status(500).json({ message: "Unable to save theme preference" });
+    }
+};
+
+const revokeTrustedDevice = async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.deviceId)) {
+        return res.status(404).json({ message: "Trusted device not found" });
+    }
+
+    try {
+        const user = await User.findOne({ firebaseUid: req.user.uid })
+            .select("+trustedDevices.tokenHash");
+        const device = user?.trustedDevices.id(req.params.deviceId);
+        if (!user || !device) {
+            return res.status(404).json({ message: "Trusted device not found" });
+        }
+
+        const currentToken = getCookieValue(req, DEVICE_COOKIE_NAME);
+        const wasCurrentDevice = currentToken &&
+            device.tokenHash === hashSecret(currentToken);
+        await LoginEvent.create({
+            firebaseUid: user.firebaseUid,
+            status: "device_revoked",
+            failureReason: "Trusted device removed by account owner",
+            ...getEventMetadata(getLoginMetadata(req))
+        });
+        device.deleteOne();
+        await user.save();
+
+        if (wasCurrentDevice) {
+            res.setHeader("Set-Cookie", createTrustedDeviceCookie("", 0));
+        }
+        return res.json({
+            message: "Trusted device removed",
+            currentDeviceRevoked: Boolean(wasCurrentDevice)
+        });
+    } catch (error) {
+        console.error("Unable to revoke trusted device:", error);
+        return res.status(500).json({ message: "Unable to revoke trusted device" });
+    }
+};
+
+module.exports = {
+    countRecentLoginCodes,
+    getEmailDeliveryErrorMessage,
+    getSecurityHistory,
+    recordFailedPasswordLogin,
+    resendLoginOtp,
+    revokeTrustedDevice,
+    startLogin,
+    updateThemePreference,
+    verifyLoginOtp
+};

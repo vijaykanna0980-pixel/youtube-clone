@@ -1,8 +1,11 @@
 
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
+import { apiFetch } from "../services/apiClient";
+import { API_ORIGIN } from "../services/apiOrigin";
+import VideoCard from "../components/VideoCard";
 
-const API_URL = "http://localhost:5000/api/videos";
+const API_URL = `${API_ORIGIN}/api/videos`;
 
 function Search() {
   const [query, setQuery] = useState("");
@@ -10,40 +13,65 @@ function Search() {
   const [loading, setLoading] = useState(false);
   const [searched, setSearched] = useState(false);
   const [error, setError] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const urlQuery = searchParams.get("q") || "";
 
-  const handleSearch = async (e) => {
-    e.preventDefault();
+  useEffect(() => {
+    setQuery(urlQuery);
+    if (!urlQuery.trim()) {
+      setVideos([]);
+      setSearched(false);
+      setError("");
+      return undefined;
+    }
 
-    if (!query.trim()) {
+    let active = true;
+    const search = async () => {
+      try {
+        setLoading(true);
+        setError("");
+        setSearched(true);
+
+        const response = await apiFetch(
+          `${API_URL}/search?q=${encodeURIComponent(urlQuery.trim())}`
+        );
+
+        if (!response.ok) {
+          throw new Error("Search failed. Please try again.");
+        }
+
+        const data = await response.json();
+        if (active) {
+          setVideos(data.videos || []);
+        }
+      } catch (err) {
+        if (active) {
+          setError(err.message || "Search failed. Please try again.");
+          setVideos([]);
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
+
+    search();
+    return () => {
+      active = false;
+    };
+  }, [urlQuery]);
+
+  const handleSearch = (event) => {
+    event.preventDefault();
+    const trimmedQuery = query.trim();
+    if (!trimmedQuery) {
       setVideos([]);
       setSearched(false);
       setError("Please enter a search keyword.");
       return;
     }
-
-    try {
-      setLoading(true);
-      setError("");
-      setSearched(true);
-
-      const response = await fetch(
-        `${API_URL}/search?q=${encodeURIComponent(query.trim())}`
-      );
-
-      if (!response.ok) {
-        throw new Error("Search failed. Please try again.");
-      }
-
-      const data = await response.json();
-
-      setVideos(data.videos || []);
-
-    } catch (err) {
-      setError(err.message);
-      setVideos([]);
-    } finally {
-      setLoading(false);
-    }
+    setSearchParams({ q: trimmedQuery });
   };
 
   return (
@@ -54,7 +82,6 @@ function Search() {
         <p>Discover videos you want to watch.</p>
       </div>
 
-      {/* Search Form */}
       <form className="search-form" onSubmit={handleSearch}>
 
         <input
@@ -70,10 +97,8 @@ function Search() {
 
       </form>
 
-      {/* Error */}
       {error && <p className="search-error">{error}</p>}
 
-      {/* Search Results */}
       {videos.length > 0 && (
         <>
           <h2 className="result-heading">
@@ -81,39 +106,11 @@ function Search() {
           </h2>
 
           <div className="video-grid">
-
-            {videos.map((video) => (
-              <Link
-                to={`/watch/${video._id}`}
-                className="video-card"
-                key={video._id}
-              >
-
-                <img
-                  src={
-                    video.thumbnailUrl
-                      ? `http://localhost:5000${video.thumbnailUrl}`
-                      : "https://placehold.co/640x360?text=Video"
-                  }
-                  alt={video.title}
-                  className="video-thumbnail"
-                />
-
-                <div className="video-info">
-                  <h3>{video.title}</h3>
-                  <p>{video.uploaderName || "Unknown creator"}</p>
-                  <p>{video.views || 0} views</p>
-                  <p>{video.category || "Other"}</p>
-                </div>
-
-              </Link>
-            ))}
-
+            {videos.map((video) => <VideoCard key={video._id} video={video} />)}
           </div>
         </>
       )}
 
-      {/* Empty Results */}
       {!loading && searched && videos.length === 0 && !error && (
         <div className="no-results">
           <h2>No videos found</h2>

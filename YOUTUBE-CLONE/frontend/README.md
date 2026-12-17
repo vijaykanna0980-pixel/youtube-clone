@@ -7,6 +7,222 @@ at `/api/translate`. The backend expects a LibreTranslate-compatible service to
 be available at `http://localhost:5001/translate`. Set `TRANSLATION_API_URL` in
 the backend environment to override that URL.
 
+## Comment safety and moderation
+
+The backend filters profanity (the optional comma-separated
+`COMMENT_PROFANITY_WORDS` setting extends its default word list), blocks
+external links and repeated-character/symbol spam, and prevents duplicate
+comments from the same user on a video for 24 hours. Posting more than three
+times in five minutes requires a one-use arithmetic CAPTCHA. Five failed
+answers temporarily block further attempts for 15 minutes.
+
+Edits preserve earlier text in comment history and use a version check to
+reject simultaneous edits. Deleting a parent comment leaves a tombstone so
+replies remain attached. Reports flag a comment for review; they do not
+automatically delete it. Reports are unique per reporter and comment.
+
+Admins can review reports with `GET /api/comment-reports?status=pending`,
+review one with `PATCH /api/comment-reports/:reportId` and a JSON decision of
+`approved`, `removed`, or `dismissed`, and inspect audit records at
+`GET /api/comment-reports/moderation`. Moderation history is retained
+separately from comments and reports.
+
+Run the focused checks from `frontend/backend` with
+`npm run test:comment-moderation`.
+
+## Subscription downloads
+
+Signed-in users can start a video download from its Watch page and review the
+audit history and current allowance at `/profile/downloads`. Daily limits reset
+at 00:00 UTC:
+
+| Plan | Downloads per day |
+| --- | ---: |
+| Free | 1 |
+| Bronze | 3 |
+| Silver | 5 |
+| Gold | 10 |
+
+The authenticated `GET /api/downloads` endpoint returns the user's download
+history and quota. `POST /api/downloads/:videoId` validates the video and quota
+before reserving a download. The same video can be downloaded again while
+daily quota remains; each successful transfer uses one download. Attempts
+blocked by the daily quota are recorded as rejected and appear in My Downloads.
+Download records include transfer status and request audit details.
+
+Administrators can still manage subscriptions through
+`PATCH /api/users/subscription`; manual UPI payment submissions are reviewed in
+the admin page at `/admin/payments`.
+
+## Subscription management and payments
+
+The Plans page compares Free, Bronze, Silver, and Gold benefits and monthly,
+quarterly, and yearly terms. Configure `UPI_VPA` and `UPI_PAYEE_NAME` in
+`backend/.env`, then set prices in paise with
+`SUBSCRIPTION_<PLAN>_<PERIOD>_PRICE_PAISE`. Legacy `RAZORPAY_<PLAN>_<PERIOD>_PRICE_PAISE`
+price variables remain supported for existing deployments.
+
+Customers open their UPI app, pay the displayed amount, and submit the
+transaction reference. A subscription stays unchanged while the payment is
+pending review. An administrator with a trusted login opens `/admin/payments`,
+checks the actual bank/UPI receipt, and approves or rejects the request. Never
+approve a reference based only on the customer's submission. This manual flow
+does not charge a payment-gateway fee from this application, but the customer's
+bank or UPI provider may apply its own terms or fees. Manual review is required;
+it is not an instant or automated payment confirmation.
+
+Paid subscriptions use calendar-month terms: one month, three months, or twelve
+months. Upgrades start immediately and replace unused time on the previous
+tier, same-plan renewals extend the current term, and paid downgrades are
+scheduled for the current term's expiry. No recurring charge is created;
+renewal is manual. The subscription dashboard at
+`/profile/subscription` shows effective access, scheduled changes, validity,
+invoice IDs, transaction details, and receipt-email delivery status. Expired
+plans are treated as Free immediately and a background worker persists the
+downgrade without altering user history.
+
+Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, and
+optionally `SUPPORT_EMAIL` to deliver the invoice and payment receipt email.
+Without SMTP configuration, the verified subscription is still activated and
+the dashboard reports that email delivery is not configured. Set a stable,
+private `MEDIA_ACCESS_SECRET` for signed premium playback links when deploying
+multiple backend instances; the development fallback changes on restart.
+
+## Login security and appearance
+
+The backend requires Node.js 24 or newer for its offline GeoIP database.
+Successful Firebase sign-ins are checked by the backend. A browser/device,
+public IP address, or approximate GeoIP location that is not already trusted
+requires a six-digit code sent to the account's registered email before the
+frontend or protected API routes are available. Login challenges expire after
+10 minutes and allow five attempts; successful verification trusts that
+browser for 30 days by default. Configure the SMTP settings above before
+enabling this flow: when email delivery is unavailable, an untrusted login is
+blocked rather than silently bypassing verification.
+The hourly OTP limit counts only codes whose email delivery succeeded; failed
+SMTP attempts do not consume the limit.
+For Gmail SMTP use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail
+address for both `SMTP_USER` and `SMTP_FROM`, and a Google App Password for
+`SMTP_PASS` (not the regular account password). Enable 2-Step Verification
+before creating an App Password in the Google Account security settings. If
+Gmail reports `535 BadCredentials`, replace the app password in `backend/.env`
+and restart the backend. Never commit or share the app password.
+The current account model supports email verification; SMS verification is not
+configured because accounts do not yet store a verified mobile number.
+
+The security settings page at `/profile/security` shows recent login and OTP
+events, approximate IP-based location, and trusted devices, and lets the user
+revoke devices. Device trust is stored in an HTTP-only cookie and can be
+removed from the account page. Configure `LOGIN_TRUST_DAYS` (1-365) and
+`LOGIN_OTP_TTL_MINUTES` (5-30) in `backend/.env` to change the defaults.
+Location lookup uses the backend's offline GeoIP database; no IP lookup is
+sent to an external geolocation service. City/state data may be unavailable
+for private or unrecognized IP addresses.
+
+Theme preference is saved on the user profile. Automatic mode selects light
+theme for sign-ins from 5:00 AM inclusive to 12:00 PM exclusive India Standard
+Time, and dark theme at other times. A manually selected light or dark theme
+persists across later logins and devices until automatic mode is selected
+again.
+
+Videos may be marked premium during upload and assigned a minimum plan.
+Premium metadata and source files are withheld from public listing responses;
+playback uses short-lived signed links and rechecks the subscriber's current
+entitlement. Direct `/uploads` access to premium source files is blocked.
+Download requests enforce both the required membership and plan quality cap.
+Downloads keep the existing UTC daily quota and audit history.
+
+Set `FRONTEND_ORIGIN` to the exact frontend origin when deploying; multiple
+allowed origins may be comma-separated. In non-production mode, the backend
+also accepts the `localhost`/`127.0.0.1` loopback equivalent to avoid browser
+origin mismatches. If the backend is behind a trusted reverse proxy, set
+`TRUST_PROXY` to its hop count so login IP auditing uses the client address
+rather than the proxy address.
+
+The backend installs portable FFmpeg and FFprobe binaries for video processing.
+Set `FFMPEG_PATH` and `FFPROBE_PATH` only if you want to use custom executable
+paths. Uploads are transcoded into renditions up to 1080p, without upscaling
+beyond the source resolution. The player quality selector and in-player
+Download control use the available renditions. To prepare older uploaded
+videos, run `npm run transcode:existing` from `frontend/backend` after setting
+the database connection in `backend/.env`.
+
+## AI Sound Studio
+
+The signed-in AI Sound Studio at `/studio` can generate music, sound effects,
+and voice narration with selectable ElevenLabs models. Set `ELEVENLABS_API_KEY`
+in `backend/.env`; the key is used only by the backend and must not be added to
+a `VITE_` variable. Restart the backend after configuring it. The studio
+requests available premade voices from ElevenLabs and returns generated MP3
+audio for preview or download. Prompts and scripts are sent to ElevenLabs, whose
+usage may incur charges. Generated audio is not stored by PlayTime.
+
+## Watch Later and video details
+
+Save a video from its Watch page using **Watch later**. The personal list is
+stored in the current browser and is separated by signed-in account; it is not
+synced across devices. The Watch page keeps the title visible and collapses
+creator, view, date, and description details until **Show details** is selected.
+
+## Custom video player
+
+The Watch page uses the built-in HTML5 media element with custom controls.
+Playback position is saved in browser storage every five seconds and restored
+when the video is reopened. Completion status is also saved per video in that
+browser. A video is marked complete at 90% watched; callers can override this
+threshold through the `completionThreshold` prop. Controls
+include timeline previews, buffered and played progress, captions/subtitles
+when the video record supplies tracks, playback rate, volume, seek, PiP,
+theater/fullscreen, keyboard shortcuts, and a cancellable 10-second next-video
+countdown. The settings menu also offers a sleep timer, looping, and a saved
+autoplay preference. Timed annotations are shown when supplied by the video
+record; the toggle is unavailable for videos without annotation data.
+
+## Video meetings
+
+Signed-in users can create or join calls at `/call`. Room signaling uses an
+authenticated WebSocket endpoint (`/ws/calls`); `FRONTEND_ORIGIN` must exactly
+match the frontend origin. Set `CALL_MAX_PARTICIPANTS` to a value from 2 to 16
+(default 8). For a non-local backend, set frontend `VITE_API_ORIGIN` to its
+HTTP(S) origin; the meeting client selects `ws:` or `wss:` accordingly. Set
+Calls include multiple public STUN servers by default. Some networks require a
+TURN relay; set `VITE_RTC_ICE_SERVERS` to a JSON array of WebRTC ICE server
+objects to use your own STUN/TURN service, for example
+`[{"urls":"turn:turn.example.com:3478","username":"user","credential":"short-lived-credential"}]`.
+Vite client variables are public in the built JavaScript, so only use
+short-lived TURN credentials here.
+
+Media is exchanged peer-to-peer with browser WebRTC (DTLS-SRTP); the backend
+relays call setup and chat but does not record or receive media. Group calls
+use a peer mesh, so each participant's bandwidth and device load increase with
+the number of peers. Camera capture defaults to 720p at up to 30 fps; callers
+can select 720p for clarity or 360p for smoother video on slower devices and
+connections. The sender adjusts video bitrate for connection quality and group
+size. Camera and microphone permission denial does not prevent joining; media
+can be enabled later, and available input devices can be changed during a call.
+Mobile layouts provide a swipeable control bar, a mirrored front-camera preview,
+and the native share sheet for meeting invites. In-call chat file sharing is
+limited to 32 KB and safe image, PDF, or plain-text types. Room state is held
+in memory and ends when all participants leave or the backend restarts.
+
+For phone testing, the frontend and backend must be reachable from the phone.
+Set `VITE_API_ORIGIN` to the backend's reachable origin and set `FRONTEND_ORIGIN`
+in `backend/.env` to the exact frontend origin. `getUserMedia` requires a secure
+context, so access the frontend over HTTPS/WSS; a LAN `http://<computer-ip>`
+address will not grant camera or microphone access in mobile browsers. Configure
+TURN servers for mobile networks or Wi-Fi that block direct peer connectivity.
+For larger or stricter deployments, use an SFU with application-level
+end-to-end encryption. The current implementation does not record calls or
+persist chat history.
+
+For local Wi-Fi browsing, start the app with `npm run dev`, find the computer's
+IPv4 address (for example with `ipconfig` on Windows), and open
+`http://<computer-ip>:5173` on the phone while both devices use the same
+network. The Vite dev server listens on the network and the backend allows the
+computer's private LAN address in development. Allow Node.js through Windows
+Defender Firewall on private networks if prompted. This HTTP setup supports
+the site, but video calls still need HTTPS for phone camera/microphone access.
+
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
 Currently, two official plugins are available:

@@ -22,6 +22,7 @@ const commentReportSchema = new mongoose.Schema(
                 "Spam",
                 "Harassment",
                 "Hate speech",
+                "Offensive content",
                 "Misinformation",
                 "Other"
             ],

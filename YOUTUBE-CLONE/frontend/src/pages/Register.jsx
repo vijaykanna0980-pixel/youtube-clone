@@ -23,7 +23,7 @@ function Register() {
 
     return (
         <div>
-            <h2>Create MyTube Account</h2>
+            <h2>Create your PlayTime account</h2>
 
             <form onSubmit={handleRegister}>
                 <input

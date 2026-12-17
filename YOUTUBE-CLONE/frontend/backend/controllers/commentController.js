@@ -1,13 +1,143 @@
 
 const mongoose = require("mongoose");
+const crypto = require("crypto");
 const Comment = require("../models/Comment");
+const CommentDuplicateGuard = require("../models/CommentDuplicateGuard");
+const CommentModeration = require("../models/CommentModeration");
+const CommentPostingState = require("../models/CommentPostingState");
 const Video = require("../models/Video");
 const User = require("../models/user");
+const {
+    createCaptchaChallenge,
+    inspectComment,
+    normalizeComment,
+    verifyCaptchaAnswer
+} = require("../services/commentModeration");
+
+const COMMENT_WINDOW_MS = 5 * 60 * 1000;
+const MAX_COMMENT_ATTEMPTS = 3;
+
+const extractMentions = (text) => [
+    ...new Set((text.match(/@[\w]+/g) || []).map((mention) => mention.substring(1)))
+];
+
+const recordCommentAttempt = async (authorUid, now) => {
+    const cutoff = new Date(now.getTime() - COMMENT_WINDOW_MS);
+    const windowExpired = {
+        $or: [
+            { $eq: [{ $ifNull: ["$windowStartedAt", null] }, null] },
+            { $lte: ["$windowStartedAt", cutoff] }
+        ]
+    };
+
+    try {
+        return await CommentPostingState.findOneAndUpdate(
+            { authorUid },
+            [{
+                $set: {
+                    windowStartedAt: {
+                        $cond: [windowExpired, now, "$windowStartedAt"]
+                    },
+                    attemptCount: {
+                        $cond: [
+                            windowExpired,
+                            1,
+                            { $add: [{ $ifNull: ["$attemptCount", 0] }, 1] }
+                        ]
+                    }
+                }
+            }],
+            { new: true, upsert: true, updatePipeline: true }
+        );
+    } catch (error) {
+        if (error.code !== 11000) throw error;
+
+        return CommentPostingState.findOneAndUpdate(
+            { authorUid },
+            [{
+                $set: {
+                    windowStartedAt: {
+                        $cond: [windowExpired, now, "$windowStartedAt"]
+                    },
+                    attemptCount: {
+                        $cond: [
+                            windowExpired,
+                            1,
+                            { $add: [{ $ifNull: ["$attemptCount", 0] }, 1] }
+                        ]
+                    }
+                }
+            }],
+            { new: true, updatePipeline: true }
+        );
+    }
+};
+
+const presentCaptcha = (res, captcha) => res.status(428).json({
+    message: "Please solve the verification challenge before posting",
+    captcha: {
+        challengeId: captcha.challengeId,
+        question: captcha.question,
+        expiresAt: captcha.expiresAt
+    }
+});
+
+const issueCaptcha = async (authorUid, now) => {
+    const captcha = createCaptchaChallenge(now);
+    const state = await CommentPostingState.findOneAndUpdate(
+        {
+            authorUid,
+            "captcha.challengeId": { $in: ["", null] }
+        },
+        {
+            $set: {
+                captcha,
+                captchaAttempts: 0
+            }
+        },
+        { new: true }
+    );
+    if (state) return state.captcha;
+
+    const existing = await CommentPostingState.findOne({ authorUid });
+    return existing?.captcha?.challengeId ? existing.captcha : null;
+};
+
+const recordBlockedComment = (authorUid, reason, text) =>
+    CommentModeration.create({
+        authorUid,
+        action: "auto_blocked",
+        reason,
+        contentHash: crypto.createHash("sha256").update(text).digest("hex")
+    });
+
+const reserveCommentHash = async (authorUid, videoId, contentHash, now) => {
+    const key = { authorUid, videoId, contentHash };
+    const reservationId = crypto.randomUUID();
+    const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000);
+    const replacedExpired = await CommentDuplicateGuard.findOneAndUpdate(
+        { ...key, expiresAt: { $lte: now } },
+        { $set: { expiresAt, reservationId } },
+        { new: true }
+    );
+    if (replacedExpired) return replacedExpired;
+
+    try {
+        return await CommentDuplicateGuard.create({
+            ...key,
+            reservationId,
+            expiresAt
+        });
+    } catch (error) {
+        if (error.code === 11000) return null;
+        throw error;
+    }
+};
 
 // CREATE COMMENT OR REPLY
 exports.createComment = async (req, res) => {
     try {
-        const { videoId, text, language, parentComment } = req.body;
+        const { videoId, text, language, parentComment } = req.body || {};
         const uid = req.user.uid;
 
         if (!mongoose.isValidObjectId(videoId)) {
@@ -16,7 +146,7 @@ exports.createComment = async (req, res) => {
             });
         }
 
-        if (!text || !text.trim()) {
+        if (typeof text !== "string" || !text.trim()) {
             return res.status(400).json({
                 message: "Comment cannot be empty"
             });
@@ -46,9 +176,169 @@ exports.createComment = async (req, res) => {
             });
         }
 
+        const now = new Date();
+        let postingState = await CommentPostingState.findOne({ authorUid: uid });
+        if (postingState?.lockedUntil && postingState.lockedUntil > now) {
+            return res.status(429).json({
+                message: "Too many failed verification attempts. Try again later."
+            });
+        }
+        if (postingState?.captcha?.challengeId) {
+            if (!verifyCaptchaAnswer(
+                postingState.captcha,
+                req.body.captchaId,
+                req.body.captchaAnswer,
+                now
+            )) {
+                if (new Date(postingState.captcha.expiresAt) <= now) {
+                    const refreshed = await CommentPostingState.findOneAndUpdate(
+                        {
+                            authorUid: uid,
+                            "captcha.challengeId": postingState.captcha.challengeId
+                        },
+                        {
+                            $set: {
+                                captcha: createCaptchaChallenge(now),
+                                captchaAttempts: 0
+                            }
+                        },
+                        { new: true }
+                    );
+                    if (!refreshed) {
+                        return res.status(409).json({
+                            message: "Verification challenge has already been used"
+                        });
+                    }
+                } else {
+                    const failed = await CommentPostingState.findOneAndUpdate(
+                        {
+                            authorUid: uid,
+                            "captcha.challengeId": postingState.captcha.challengeId
+                        },
+                        { $inc: { captchaAttempts: 1 } },
+                        { new: true }
+                    );
+                    if (failed?.captchaAttempts >= 5) {
+                        await CommentPostingState.updateOne(
+                            { _id: failed._id },
+                            {
+                                $set: {
+                                    lockedUntil: new Date(now.getTime() + 15 * 60 * 1000),
+                                    captcha: {
+                                        challengeId: "",
+                                        question: "",
+                                        answerHash: "",
+                                        expiresAt: null
+                                    }
+                                }
+                            }
+                        );
+                        return res.status(429).json({
+                            message: "Too many failed verification attempts. Try again later."
+                        });
+                    }
+                    if (!failed) {
+                        return res.status(409).json({
+                            message: "Verification challenge has already been used"
+                        });
+                    }
+                }
+                const currentState = await CommentPostingState.findOne({ authorUid: uid });
+                if (!currentState?.captcha?.challengeId) {
+                    return res.status(409).json({
+                        message: "Verification challenge has already been used"
+                    });
+                }
+                return presentCaptcha(res, currentState.captcha);
+            }
+
+            const consumed = await CommentPostingState.findOneAndUpdate(
+                {
+                    authorUid: uid,
+                    "captcha.challengeId": req.body.captchaId
+                },
+                {
+                    $set: {
+                        windowStartedAt: now,
+                        attemptCount: 0,
+                        captchaAttempts: 0,
+                        lockedUntil: null,
+                        captcha: {
+                            challengeId: "",
+                            question: "",
+                            answerHash: "",
+                            expiresAt: null
+                        }
+                    }
+                },
+                { new: true }
+            );
+            if (!consumed) {
+                return res.status(409).json({
+                    message: "Verification challenge has already been used"
+                });
+            }
+        } else {
+            postingState = await recordCommentAttempt(uid, now);
+            if (postingState.attemptCount > MAX_COMMENT_ATTEMPTS) {
+                const captcha = await issueCaptcha(uid, now);
+                if (!captcha) {
+                    return res.status(409).json({
+                        message: "Another verification challenge was just issued. Retry your post."
+                    });
+                }
+                return presentCaptcha(res, captcha);
+            }
+        }
+
+        const moderation = inspectComment(text.trim());
+        if (!moderation.allowed) {
+            await recordBlockedComment(uid, moderation.reason, text.trim());
+            return res.status(422).json({
+                message: moderation.reason === "LINK_NOT_ALLOWED"
+                    ? "Links are not allowed in comments"
+                    : "This comment was blocked by the community guidelines",
+                reason: moderation.reason
+            });
+        }
+
+        const duplicateCutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        const recentComments = await Comment.find({
+            videoId,
+            authorUid: uid,
+            status: { $in: ["visible", "pending"] },
+            createdAt: { $gt: duplicateCutoff }
+        })
+            .sort({ createdAt: -1 })
+            .limit(100)
+            .select("text")
+            .lean();
+        if (recentComments.some((comment) =>
+            normalizeComment(comment.text) === moderation.normalized
+        )) {
+            await recordBlockedComment(uid, "DUPLICATE_COMMENT", text.trim());
+            return res.status(409).json({
+                message: "You have already posted this comment recently"
+            });
+        }
+        const contentHash = crypto.createHash("sha256")
+            .update(moderation.normalized)
+            .digest("hex");
+        const reservation = await reserveCommentHash(uid, videoId, contentHash, now);
+        if (!reservation) {
+            await recordBlockedComment(uid, "DUPLICATE_COMMENT", text.trim());
+            return res.status(409).json({
+                message: "You have already posted this comment recently"
+            });
+        }
+
         // Check parent comment when creating a reply
         if (parentComment) {
             if (!mongoose.isValidObjectId(parentComment)) {
+                await CommentDuplicateGuard.deleteOne({
+                    _id: reservation._id,
+                    reservationId: reservation.reservationId
+                });
                 return res.status(400).json({
                     message: "Invalid parent comment ID"
                 });
@@ -57,34 +347,41 @@ exports.createComment = async (req, res) => {
             const parent = await Comment.findOne({
                 _id: parentComment,
                 videoId,
-                status: "visible"
+                status: { $in: ["visible", "removed"] }
             });
 
             if (!parent) {
+                await CommentDuplicateGuard.deleteOne({
+                    _id: reservation._id,
+                    reservationId: reservation.reservationId
+                });
                 return res.status(404).json({
                     message: "Parent comment not found"
                 });
             }
         }
 
-        const mentions = [
-            ...new Set(
-                (text.match(/@[\w]+/g) || []).map(
-                    mention => mention.substring(1)
-                )
-            )
-        ];
-
-        const comment = await Comment.create({
-            videoId,
-            authorUid: uid,
-            authorName: user.name,
-            authorImage: user.profileImage,
-            text: text.trim(),
-            language: language || "en",
-            parentComment: parentComment || null,
-            mentions
-        });
+        let comment;
+        try {
+            comment = await Comment.create({
+                videoId,
+                authorUid: uid,
+                authorName: user.name,
+                authorImage: user.profileImage,
+                text: text.trim(),
+                language: typeof language === "string" && /^[a-z]{2}(?:-[A-Z]{2})?$/.test(language)
+                    ? language
+                    : "en",
+                parentComment: parentComment || null,
+                mentions: extractMentions(text.trim())
+            });
+        } catch (error) {
+            await CommentDuplicateGuard.deleteOne({
+                _id: reservation._id,
+                reservationId: reservation.reservationId
+            });
+            throw error;
+        }
 
         res.status(201).json({
             message: parentComment
@@ -129,15 +426,59 @@ exports.getComments = async (req, res) => {
 
         const comments = await Comment.find({
             videoId,
-            status: "visible"
+            status: { $in: ["visible", "removed"] }
         })
             .sort(sortOptions[sort])
             .limit(200)
+            .select("-reports -editHistory")
             .lean();
 
-        res.json({
-            count: comments.length,
+        const commentIds = new Set(comments.map((comment) => String(comment._id)));
+        let missingParents = [...new Set(
             comments
+                .filter((comment) => comment.parentComment && !commentIds.has(String(comment.parentComment)))
+                .map((comment) => String(comment.parentComment))
+        )];
+        let ancestorCount = 0;
+        while (missingParents.length && ancestorCount < 200) {
+            const ancestors = await Comment.find({
+                _id: { $in: missingParents },
+                videoId,
+                status: { $in: ["visible", "removed"] }
+            })
+                .select("-reports -editHistory")
+                .lean();
+            if (!ancestors.length) break;
+
+            for (const ancestor of ancestors) {
+                if (!commentIds.has(String(ancestor._id))) {
+                    comments.push(ancestor);
+                    commentIds.add(String(ancestor._id));
+                    ancestorCount += 1;
+                }
+            }
+            missingParents = [...new Set(
+                ancestors
+                    .filter((comment) => comment.parentComment && !commentIds.has(String(comment.parentComment)))
+                    .map((comment) => String(comment.parentComment))
+            )];
+        }
+
+        const safeComments = comments.map((comment) => comment.status === "removed"
+            ? {
+                ...comment,
+                text: "[Comment deleted]",
+                authorName: "Deleted user",
+                authorImage: "",
+                likes: [],
+                dislikes: [],
+                editHistory: []
+            }
+            : comment);
+
+        res.json({
+            count: safeComments.length,
+            comments: safeComments
         });
 
     } catch (error) {
@@ -154,7 +495,7 @@ exports.getComments = async (req, res) => {
 exports.editComment = async (req, res) => {
     try {
         const { commentId } = req.params;
-        const { text } = req.body;
+        const { text } = req.body || {};
         const uid = req.user.uid;
 
         if (!mongoose.isValidObjectId(commentId)) {
@@ -163,7 +504,7 @@ exports.editComment = async (req, res) => {
             });
         }
 
-        if (!text || !text.trim() || text.trim().length > 2000) {
+        if (typeof text !== "string" || !text.trim() || text.trim().length > 2000) {
             return res.status(400).json({
                 message: "Enter a valid comment (maximum 2000 characters)"
             });
@@ -190,22 +531,97 @@ exports.editComment = async (req, res) => {
             });
         }
 
-        comment.text = text.trim();
-        comment.mentions = [
-            ...new Set(
-                (text.match(/@[\w]+/g) || []).map(
-                    mention => mention.substring(1)
-                )
-            )
-        ];
-        comment.isEdited = true;
-        comment.editedAt = new Date();
+        const moderation = inspectComment(text.trim());
+        if (!moderation.allowed) {
+            await recordBlockedComment(uid, moderation.reason, text.trim());
+            return res.status(422).json({
+                message: moderation.reason === "LINK_NOT_ALLOWED"
+                    ? "Links are not allowed in comments"
+                    : "This comment was blocked by the community guidelines",
+                reason: moderation.reason
+            });
+        }
 
-        await comment.save();
+        if (normalizeComment(comment.text) === moderation.normalized) {
+            return res.json({
+                message: "Comment is unchanged",
+                comment
+            });
+        }
+
+        const duplicateCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
+        const recentComments = await Comment.find({
+            _id: { $ne: comment._id },
+            videoId: comment.videoId,
+            authorUid: uid,
+            status: { $in: ["visible", "pending"] },
+            createdAt: { $gt: duplicateCutoff }
+        })
+            .select("text")
+            .lean();
+        if (recentComments.some((item) => normalizeComment(item.text) === moderation.normalized)) {
+            await recordBlockedComment(uid, "DUPLICATE_COMMENT", text.trim());
+            return res.status(409).json({
+                message: "You have already posted this comment recently"
+            });
+        }
+
+        const contentHash = crypto.createHash("sha256")
+            .update(moderation.normalized)
+            .digest("hex");
+        const reservation = await reserveCommentHash(
+            uid,
+            comment.videoId,
+            contentHash,
+            new Date()
+        );
+        if (!reservation) {
+            await recordBlockedComment(uid, "DUPLICATE_COMMENT", text.trim());
+            return res.status(409).json({
+                message: "You have already posted this comment recently"
+            });
+        }
+
+        const now = new Date();
+        const updated = await Comment.findOneAndUpdate(
+            {
+                _id: comment._id,
+                authorUid: uid,
+                status: "visible",
+                __v: comment.__v
+            },
+            {
+                $set: {
+                    text: text.trim(),
+                    mentions: extractMentions(text.trim()),
+                    isEdited: true,
+                    editedAt: now
+                },
+                $push: {
+                    editHistory: {
+                        text: comment.text,
+                        language: comment.language,
+                        editedAt: now,
+                        editedBy: uid
+                    }
+                },
+                $inc: { __v: 1 }
+            },
+            { new: true, runValidators: true }
+        );
+        if (!updated) {
+            await CommentDuplicateGuard.deleteOne({
+                _id: reservation._id,
+                reservationId: reservation.reservationId
+            });
+            return res.status(409).json({
+                message: "This comment changed while you were editing it. Reload and try again."
+            });
+        }
 
         res.json({
             message: "Comment updated successfully",
-            comment
+            comment: updated
         });
 
     } catch (error) {
@@ -241,18 +657,28 @@ exports.deleteComment = async (req, res) => {
             });
         }
 
-        // Hide the comment and its replies
-        await Comment.updateMany(
+        const deleted = await Comment.findOneAndUpdate(
             {
-                $or: [
-                    { _id: comment._id },
-                    { parentComment: comment._id }
-                ]
+                _id: comment._id,
+                authorUid: uid,
+                status: { $ne: "removed" }
             },
             {
-                $set: { status: "removed" }
-            }
+                $set: { status: "removed", moderationStatus: "removed" },
+                $inc: { __v: 1 }
+            },
+            { new: true }
         );
+        if (!deleted) {
+            return res.status(409).json({ message: "Comment was already deleted" });
+        }
+        await CommentModeration.create({
+            commentId: deleted._id,
+            authorUid: uid,
+            action: "removed",
+            actorUid: uid,
+            reason: "USER_DELETED"
+        });
 
         res.json({
             message: "Comment deleted successfully"

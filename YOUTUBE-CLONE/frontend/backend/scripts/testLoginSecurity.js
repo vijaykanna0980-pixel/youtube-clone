@@ -1,0 +1,217 @@
+const assert = require("node:assert/strict");
+const {
+    DEVICE_COOKIE_NAME,
+    applyAutomaticTheme,
+    getCookieValue,
+    getLoginMetadata,
+    getThemeForLoginTime,
+    hashOtp,
+    hashSecret,
+    matchesTrustedDevice,
+    parseUserAgent,
+    verifyOtpHash
+} = require("../services/loginSecurity");
+const User = require("../models/user");
+const LoginEvent = require("../models/LoginEvent");
+const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
+const {
+    countRecentLoginCodes,
+    getEmailDeliveryErrorMessage
+} = require("../controllers/loginSecurityController");
+
+assert.match(
+    getEmailDeliveryErrorMessage({ code: "LOGIN_EMAIL_NOT_CONFIGURED" }),
+    /SMTP_HOST/
+);
+const originalSmtpHost = process.env.SMTP_HOST;
+process.env.SMTP_HOST = "smtp.gmail.com";
+assert.match(
+    getEmailDeliveryErrorMessage({ code: "EAUTH", responseCode: 535 }),
+    /Google App Password/
+);
+if (originalSmtpHost === undefined) delete process.env.SMTP_HOST;
+else process.env.SMTP_HOST = originalSmtpHost;
+assert.match(
+    getEmailDeliveryErrorMessage({ code: "ETIMEDOUT" }),
+    /SMTP server/
+);
+
+const automaticPreference = { themePreference: "dark", themePreferenceSource: "automatic" };
+assert.equal(applyAutomaticTheme(automaticPreference, new Date("2026-12-14T23:30:00.000Z")), "light");
+const manualPreference = { themePreference: "light", themePreferenceSource: "manual" };
+assert.equal(applyAutomaticTheme(manualPreference, new Date("2026-12-15T12:00:00.000Z")), "light");
+assert.equal(manualPreference.themePreferenceSource, "manual");
+
+assert.equal(getThemeForLoginTime(new Date("2026-12-14T23:29:59.000Z")), "dark");
+assert.equal(getThemeForLoginTime(new Date("2026-12-14T23:30:00.000Z")), "light");
+assert.equal(getThemeForLoginTime(new Date("2026-12-15T06:29:59.000Z")), "light");
+assert.equal(getThemeForLoginTime(new Date("2026-12-15T06:30:00.000Z")), "dark");
+
+const edge = parseUserAgent(
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0"
+);
+assert.deepEqual(edge.browser, { name: "Edge", version: "131.0.0.0" });
+assert.equal(edge.operatingSystem, "Windows 10/11");
+assert.equal(edge.deviceType, "Desktop");
+
+const firefox = parseUserAgent(
+    "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+);
+assert.deepEqual(firefox.browser, { name: "Firefox", version: "133.0" });
+assert.equal(firefox.operatingSystem, "Linux");
+
+const iphone = parseUserAgent(
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Version/18.1 Mobile/15E148 Safari/604.1"
+);
+assert.equal(iphone.deviceType, "Mobile");
+assert.equal(iphone.deviceModel, "iPhone");
+
+const android = parseUserAgent(
+    "Mozilla/5.0 (Linux; Android 13; Pixel 7 Build/TQ3A.230805.001) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36"
+);
+assert.equal(android.deviceType, "Mobile");
+assert.equal(android.deviceModel, "Pixel 7");
+
+const salt = "test-salt";
+const hash = hashOtp("123456", salt);
+assert.equal(verifyOtpHash("123456", salt, hash), true);
+assert.equal(verifyOtpHash("654321", salt, hash), false);
+assert.notEqual(hashSecret("device-token"), "device-token");
+
+assert.equal(
+    getCookieValue(
+        { headers: { cookie: `${DEVICE_COOKIE_NAME}=trusted%3Dtoken; other=value` } },
+        DEVICE_COOKIE_NAME
+    ),
+    "trusted=token"
+);
+
+const metadata = {
+    ipAddress: "203.0.113.10",
+    browser: { name: "Chrome", version: "131.0" },
+    operatingSystem: "Windows 10/11",
+    deviceType: "Desktop",
+    deviceModel: "",
+    city: "Example City",
+    state: "CA",
+    country: "United States"
+};
+const trustedDevice = {
+    tokenHash: hashSecret("trusted-token"),
+    ...metadata,
+    expiresAt: new Date("2027-01-01T00:00:00.000Z")
+};
+const now = new Date("2026-12-15T00:00:00.000Z");
+assert.equal(
+    matchesTrustedDevice(trustedDevice, trustedDevice.tokenHash, metadata, now),
+    true
+);
+assert.equal(
+    matchesTrustedDevice(
+        trustedDevice,
+        trustedDevice.tokenHash,
+        { ...metadata, ipAddress: "203.0.113.11" },
+        now
+    ),
+    false
+);
+assert.equal(
+    matchesTrustedDevice(
+        trustedDevice,
+        trustedDevice.tokenHash,
+        { ...metadata, browser: { name: "Firefox", version: "133" } },
+        now
+    ),
+    false
+);
+
+const runMiddlewareTests = async () => {
+const originalCountDocuments = LoginEvent.countDocuments;
+let loginEventQuery;
+LoginEvent.countDocuments = (query) => {
+    loginEventQuery = query;
+    return Promise.resolve(2);
+};
+try {
+    const fixedNow = new Date("2026-12-17T12:00:00.000Z");
+    assert.equal(await countRecentLoginCodes("test-user", fixedNow), 2);
+    assert.equal(loginEventQuery.firebaseUid, "test-user");
+    assert.equal(loginEventQuery.status, "otp_required");
+    assert.deepEqual(loginEventQuery.createdAt.$gte, new Date("2026-12-17T11:00:00.000Z"));
+    assert(LoginEvent.schema.path("status").enumValues.includes("otp_delivery_pending"));
+} finally {
+    LoginEvent.countDocuments = originalCountDocuments;
+}
+
+const originalFindOne = User.findOne;
+assert.equal(User.schema.path("trustedDevices.tokenHash").options.select, false);
+const trustedToken = "http-only-device-token";
+const trustedMetadata = getLoginMetadata({
+    ip: "127.0.0.1",
+    headers: {
+        cookie: `${DEVICE_COOKIE_NAME}=${trustedToken}`,
+        "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+    }
+});
+User.findOne = () => ({
+    select: async () => ({
+        trustedDevices: [{
+            tokenHash: hashSecret(trustedToken),
+            ...trustedMetadata,
+            expiresAt: new Date(Date.now() + 60_000)
+        }]
+    })
+});
+
+const response = {
+    statusCode: 200,
+    status(code) {
+        this.statusCode = code;
+        return this;
+    },
+    json(payload) {
+        this.payload = payload;
+        return this;
+    }
+};
+let passed = false;
+await requireTrustedDevice(
+    {
+        user: { uid: "test-user" },
+        ip: "127.0.0.1",
+        headers: {
+            cookie: `${DEVICE_COOKIE_NAME}=${trustedToken}`,
+            "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+        }
+    },
+    response,
+    () => { passed = true; }
+);
+assert.equal(passed, true);
+
+passed = false;
+const untrustedResponse = { ...response, statusCode: 200, payload: undefined };
+await requireTrustedDevice(
+    {
+        user: { uid: "test-user" },
+        ip: "127.0.0.1",
+        headers: {
+            cookie: `${DEVICE_COOKIE_NAME}=different-token`,
+            "user-agent": "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Gecko/20100101 Firefox/133.0"
+        }
+    },
+    untrustedResponse,
+    () => { passed = true; }
+);
+assert.equal(passed, false);
+assert.equal(untrustedResponse.statusCode, 403);
+assert.equal(untrustedResponse.payload.code, "LOGIN_VERIFICATION_REQUIRED");
+User.findOne = originalFindOne;
+
+console.log("Login security tests passed");
+};
+
+runMiddlewareTests().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+});

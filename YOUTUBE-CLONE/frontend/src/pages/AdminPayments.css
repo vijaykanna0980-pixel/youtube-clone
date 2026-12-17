@@ -1,0 +1,154 @@
+.admin-payments-page {
+  width: min(100%, 900px);
+  margin: 0 auto;
+  padding: 18px 0 50px;
+}
+
+.admin-payments-page > header {
+  margin-bottom: 25px;
+}
+
+.admin-payments-page > header > span {
+  color: #b9a5ff;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+}
+
+.admin-payments-page > header h1 {
+  margin: 7px 0;
+  color: var(--text);
+  font-size: 30px;
+}
+
+.admin-payments-page > header p,
+.admin-payment-summary p,
+.admin-payment-summary time {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.admin-payment-list {
+  display: grid;
+  gap: 14px;
+}
+
+.admin-payment-card {
+  padding: 19px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--surface);
+}
+
+.admin-payment-summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 15px;
+}
+
+.admin-payment-plan {
+  color: #c4b5fd;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: capitalize;
+}
+
+.admin-payment-summary h2 {
+  margin: 5px 0;
+  color: var(--text);
+  font-size: 22px;
+}
+
+.admin-payment-summary time {
+  text-align: right;
+}
+
+.admin-payment-card dl {
+  margin: 16px 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.admin-payment-card dl div {
+  min-width: 0;
+}
+
+.admin-payment-card dt {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.admin-payment-card dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.admin-payment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+}
+
+.admin-payment-actions button {
+  min-height: 38px;
+  padding: 0 13px;
+  border: 1px solid rgba(167, 139, 250, 0.35);
+  border-radius: 10px;
+  color: #eee8ff;
+  background: rgba(167, 139, 250, 0.17);
+  font-weight: 700;
+}
+
+.admin-payment-actions .admin-payment-reject {
+  border-color: rgba(251, 113, 133, 0.35);
+  color: #fda4af;
+  background: rgba(251, 113, 133, 0.1);
+}
+
+.admin-payment-actions button:disabled {
+  cursor: wait;
+  opacity: 0.6;
+}
+
+.admin-payment-empty,
+.admin-payment-message {
+  padding: 19px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.admin-payment-empty {
+  color: var(--muted);
+  text-align: center;
+}
+
+.admin-payment-message.is-error {
+  color: #fda4af;
+}
+
+.admin-payment-message.is-success {
+  color: #86efac;
+}
+
+.admin-payments-back {
+  display: inline-block;
+  margin-top: 20px;
+  color: #c4b5fd;
+  text-decoration: none;
+}
+
+@media (max-width: 600px) {
+  .admin-payment-summary {
+    flex-direction: column;
+  }
+
+  .admin-payment-summary time {
+    text-align: left;
+  }
+}

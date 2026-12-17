@@ -1,7 +1,11 @@
 
 import { useEffect, useState } from "react";
 import { auth } from "../services/firebase";
+import { apiFetch } from "../services/apiClient";
+import { API_ORIGIN } from "../services/apiOrigin";
 import "./Comments.css";
+
+const API = `${API_ORIGIN}/api/comments`;
 
 function Comments({ videoId }) {
     const [comments, setComments] = useState([]);
@@ -16,6 +20,8 @@ function Comments({ videoId }) {
     const [editText, setEditText] = useState("");
 
     const [message, setMessage] = useState("");
+    const [captcha, setCaptcha] = useState(null);
+    const [captchaAnswer, setCaptchaAnswer] = useState("");
 
     // Translation states
     const [targetLanguage, setTargetLanguage] = useState("hi");
@@ -27,8 +33,6 @@ function Comments({ videoId }) {
     const [reportReason, setReportReason] = useState("Spam");
     const [reportDetails, setReportDetails] = useState("");
     const [reportingLoading, setReportingLoading] = useState(false);
-
-    const API = "http://localhost:5000/api/comments";
 
     // Get Firebase authentication token
     const getToken = async () => {
@@ -46,7 +50,7 @@ function Comments({ videoId }) {
         try {
             setLoading(true);
 
-            const response = await fetch(
+            const response = await apiFetch(
                 `${API}/${videoId}?sort=${sort}`
             );
 
@@ -79,8 +83,8 @@ function Comments({ videoId }) {
             setTranslatingId(comment._id);
             setMessage("");
 
-            const response = await fetch(
-                "http://localhost:5000/api/translate",
+            const response = await apiFetch(
+                `${API_ORIGIN}/api/translate`,
                 {
                     method: "POST",
                     headers: {
@@ -132,23 +136,33 @@ function Comments({ videoId }) {
         try {
             const token = await getToken();
 
-            const response = await fetch(API, {
+            const payload = {
+                videoId,
+                text: commentText,
+                language: "en",
+                parentComment
+            };
+            if (captcha) {
+                payload.captchaId = captcha.challengeId;
+                payload.captchaAnswer = captchaAnswer;
+            }
+
+            const response = await apiFetch(API, {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",
                     Authorization: `Bearer ${token}`
                 },
-                body: JSON.stringify({
-                    videoId,
-                    text: commentText,
-                    language: "en",
-                    parentComment
-                })
+                body: JSON.stringify(payload)
             });
 
             const data = await response.json();
 
             if (!response.ok) {
+                if (data.captcha) {
+                    setCaptcha(data.captcha);
+                    setCaptchaAnswer("");
+                }
                 throw new Error(
                     data.message || "Comment failed"
                 );
@@ -157,6 +171,8 @@ function Comments({ videoId }) {
             setText("");
             setReplyText("");
             setReplyTo(null);
+            setCaptcha(null);
+            setCaptchaAnswer("");
             setMessage("Comment added!");
 
             await loadComments();
@@ -171,7 +187,7 @@ function Comments({ videoId }) {
         try {
             const token = await getToken();
 
-            const response = await fetch(
+            const response = await apiFetch(
                 `${API}/${commentId}/${action}`,
                 {
                     method: "POST",
@@ -206,7 +222,7 @@ function Comments({ videoId }) {
 
             const token = await getToken();
 
-            const response = await fetch(
+            const response = await apiFetch(
                 `${API}/${commentId}`,
                 {
                     method: "PUT",
@@ -255,7 +271,7 @@ function Comments({ videoId }) {
         try {
             const token = await getToken();
 
-            const response = await fetch(
+            const response = await apiFetch(
                 `${API}/${commentId}`,
                 {
                     method: "DELETE",
@@ -290,8 +306,8 @@ function Comments({ videoId }) {
 
             const token = await getToken();
 
-            const response = await fetch(
-                "http://localhost:5000/api/comment-reports",
+            const response = await apiFetch(
+                `${API_ORIGIN}/api/comment-reports`,
                 {
                     method: "POST",
                     headers: {
@@ -377,7 +393,9 @@ function Comments({ videoId }) {
             </div>
 
             {/* Edit comment */}
-            {editingId === comment._id ? (
+            {comment.status === "removed" ? (
+                <p className="comment-text">{comment.text}</p>
+            ) : editingId === comment._id ? (
 
                 <div>
                     <textarea
@@ -429,7 +447,7 @@ function Comments({ videoId }) {
             )}
 
             {/* Comment actions */}
-            <div className="comment-actions">
+            {comment.status !== "removed" && <div className="comment-actions">
 
                 <button
                     onClick={() =>
@@ -488,10 +506,10 @@ function Comments({ videoId }) {
                     </>
                 )}
 
-            </div>
+            </div>}
 
             {/* Report form */}
-            {reportingId === comment._id && (
+            {comment.status !== "removed" && reportingId === comment._id && (
                 <div className="report-form">
 
                     <h4>Report Comment</h4>
@@ -507,6 +525,7 @@ function Comments({ videoId }) {
                         <option value="Spam">Spam</option>
                         <option value="Harassment">Harassment</option>
                         <option value="Hate speech">Hate speech</option>
+                        <option value="Offensive content">Offensive content</option>
                         <option value="Misinformation">
                             Misinformation
                         </option>
@@ -542,7 +561,7 @@ function Comments({ videoId }) {
             )}
 
             {/* Reply form */}
-            {replyTo === comment._id && (
+            {comment.status !== "removed" && replyTo === comment._id && (
                 <div className="reply-form">
 
                     <textarea
@@ -625,6 +644,22 @@ function Comments({ videoId }) {
                     maxLength={2000}
                     onChange={e => setText(e.target.value)}
                 />
+
+                {captcha && (
+                    <div className="comment-captcha">
+                        <label htmlFor="comment-captcha-answer">
+                            Verification required: {captcha.question}
+                        </label>
+                        <input
+                            id="comment-captcha-answer"
+                            type="text"
+                            inputMode="numeric"
+                            autoComplete="off"
+                            value={captchaAnswer}
+                            onChange={event => setCaptchaAnswer(event.target.value)}
+                        />
+                    </div>
+                )}
 
                 <button onClick={() => addComment()}>
                     Post Comment

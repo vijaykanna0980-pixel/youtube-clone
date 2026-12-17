@@ -21,9 +21,46 @@ const videoSchema = new mongoose.Schema(
             default: "General"
         },
 
+        isPremium: {
+            type: Boolean,
+            default: false,
+            index: true
+        },
+
+        minimumPlan: {
+            type: String,
+            enum: ["bronze", "silver", "gold"],
+            default: "bronze"
+        },
+
         videoUrl: {
             type: String,
             required: true
+        },
+
+        qualityOptions: {
+            type: [{
+                label: {
+                    type: String,
+                    required: true
+                },
+                height: {
+                    type: Number,
+                    required: true,
+                    min: 1
+                },
+                videoUrl: {
+                    type: String,
+                    required: true
+                }
+            }],
+            default: []
+        },
+
+        sourceHeight: {
+            type: Number,
+            min: 1,
+            default: null
         },
 
         thumbnailUrl: {

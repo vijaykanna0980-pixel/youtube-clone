@@ -1,51 +1,177 @@
-
 import { useState } from "react";
 import { useAuth } from "../context/AuthContext";
+import "./Security.css";
 
 function Login() {
-    const { login } = useAuth();
+    const {
+        login,
+        pendingLogin,
+        sessionStatus,
+        securityError,
+        verifyLoginOtp,
+        resendLoginOtp,
+        retryLoginVerification,
+        logout
+    } = useAuth();
 
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
+    const [code, setCode] = useState("");
     const [message, setMessage] = useState("");
+    const [busy, setBusy] = useState(false);
 
-    const handleLogin = async (e) => {
-        e.preventDefault();
-
+    const handleLogin = async (event) => {
+        event.preventDefault();
+        setBusy(true);
+        setMessage("");
         try {
-            await login(email, password);
-            setMessage("Login successful!");
+            const result = await login(email, password);
+            setMessage(result.verificationRequired
+                ? `A verification code was sent to ${result.maskedEmail}.`
+                : "Login successful.");
         } catch (error) {
             setMessage(error.message);
+        } finally {
+            setBusy(false);
         }
     };
 
-    return (
-        <div>
-            <h2>Login to MyTube</h2>
+    const handleVerify = async (event) => {
+        event.preventDefault();
+        setBusy(true);
+        setMessage("");
+        try {
+            await verifyLoginOtp(code);
+            setCode("");
+            setMessage("Login verified successfully.");
+        } catch (error) {
+            setMessage(error.message);
+        } finally {
+            setBusy(false);
+        }
+    };
 
-            <form onSubmit={handleLogin}>
+    const handleResend = async () => {
+        setBusy(true);
+        setMessage("");
+        try {
+            await resendLoginOtp();
+            setMessage("A new verification code was sent.");
+        } catch (error) {
+            setMessage(error.message);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleRetry = async () => {
+        setBusy(true);
+        setMessage("");
+        try {
+            const result = await retryLoginVerification();
+            if (result.verificationRequired) {
+                setMessage(`A verification code was sent to ${result.maskedEmail}.`);
+            }
+        } catch (error) {
+            setMessage(error.message);
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const handleLogout = async () => {
+        setBusy(true);
+        try {
+            await logout();
+        } catch (error) {
+            setMessage(error.message);
+            setBusy(false);
+        }
+    };
+
+    if (pendingLogin || sessionStatus === "verification_required") {
+        return (
+            <section className="security-auth-card">
+                <h1>Verify this login</h1>
+                <p>
+                    This browser, device, network, or location is new. Enter the
+                    six-digit code sent to {pendingLogin?.maskedEmail || "your registered email"}.
+                </p>
+                <form onSubmit={handleVerify} className="security-otp-form">
+                    <label htmlFor="login-otp">Email verification code</label>
+                    <input
+                        id="login-otp"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        pattern="[0-9]{6}"
+                        maxLength={6}
+                        value={code}
+                        onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
+                        required
+                    />
+                    <button className="primary-btn" type="submit" disabled={busy || code.length !== 6}>
+                        {busy ? "Verifying..." : "Verify and sign in"}
+                    </button>
+                </form>
+                <button className="security-link-button" type="button" onClick={handleResend} disabled={busy}>
+                    Resend code
+                </button>
+                <button className="security-link-button" type="button" onClick={handleLogout} disabled={busy}>
+                    Cancel and sign out
+                </button>
+                {message && <p role="status" className="security-message">{message}</p>}
+            </section>
+        );
+    }
+
+    if (sessionStatus === "error") {
+        return (
+            <section className="security-auth-card">
+                <h1>Login verification unavailable</h1>
+                <p role="alert" className="security-error">
+                    {securityError || "We could not verify this login. Access remains blocked for your protection."}
+                </p>
+                <button className="primary-btn" type="button" onClick={handleRetry} disabled={busy}>
+                    {busy ? "Retrying..." : "Retry"}
+                </button>
+                <button className="security-link-button" type="button" onClick={handleLogout} disabled={busy}>
+                    Sign out
+                </button>
+                {message && <p role="status" className="security-message">{message}</p>}
+            </section>
+        );
+    }
+
+    return (
+        <section className="security-auth-card">
+            <h1>Login to PlayTime</h1>
+            <form onSubmit={handleLogin} className="security-otp-form">
+                <label htmlFor="login-email">Email</label>
                 <input
+                    id="login-email"
                     type="email"
+                    autoComplete="username"
                     placeholder="Email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(event) => setEmail(event.target.value)}
                     required
                 />
-
+                <label htmlFor="login-password">Password</label>
                 <input
+                    id="login-password"
                     type="password"
+                    autoComplete="current-password"
                     placeholder="Password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(event) => setPassword(event.target.value)}
                     required
                 />
-
-                <button type="submit">Login</button>
+                <button className="primary-btn" type="submit" disabled={busy}>
+                    {busy ? "Signing in..." : "Login"}
+                </button>
             </form>
-
-            <p>{message}</p>
-        </div>
+            {message && <p role="status" className="security-message">{message}</p>}
+        </section>
     );
 }
 

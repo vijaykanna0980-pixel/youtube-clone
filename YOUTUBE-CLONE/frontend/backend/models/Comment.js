@@ -75,6 +75,32 @@ const commentSchema = new mongoose.Schema(
             default: null
         },
 
+        editHistory: [{
+            text: {
+                type: String,
+                required: true
+            },
+            language: {
+                type: String,
+                default: "en"
+            },
+            editedAt: {
+                type: Date,
+                required: true
+            },
+            editedBy: {
+                type: String,
+                required: true
+            }
+        }],
+
+        moderationStatus: {
+            type: String,
+            enum: ["clear", "flagged", "approved", "removed"],
+            default: "clear",
+            index: true
+        },
+
         // Moderation status
         status: {
             type: String,

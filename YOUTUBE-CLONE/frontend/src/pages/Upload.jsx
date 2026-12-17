@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { apiFetch } from "../services/apiClient";
+import { API_ORIGIN } from "../services/apiOrigin";
 
 function Upload() {
   const navigate = useNavigate();
@@ -10,6 +12,8 @@ function Upload() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("Education");
+  const [isPremium, setIsPremium] = useState(false);
+  const [minimumPlan, setMinimumPlan] = useState("bronze");
   const [video, setVideo] = useState(null);
   const [thumbnail, setThumbnail] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -38,14 +42,16 @@ function Upload() {
       formData.append("title", title);
       formData.append("description", description);
       formData.append("category", category);
+      formData.append("isPremium", String(isPremium));
+      formData.append("minimumPlan", minimumPlan);
       formData.append("video", video);
 
       if (thumbnail) {
         formData.append("thumbnail", thumbnail);
       }
 
-      const response = await fetch(
-        "http://localhost:5000/api/videos/upload",
+      const response = await apiFetch(
+        `${API_ORIGIN}/api/videos/upload`,
         {
           method: "POST",
           headers: {
@@ -113,8 +119,33 @@ function Upload() {
             <option>Gaming</option>
             <option>Music</option>
             <option>Sports</option>
+            <option>Courses</option>
             <option>Other</option>
           </select>
+
+          <label className="upload-premium-option">
+            <input
+              type="checkbox"
+              checked={isPremium}
+              onChange={(event) => setIsPremium(event.target.checked)}
+            />
+            Make this a premium video
+          </label>
+
+          {isPremium && (
+            <>
+              <label htmlFor="minimum-plan">Minimum subscription plan</label>
+              <select
+                id="minimum-plan"
+                value={minimumPlan}
+                onChange={(event) => setMinimumPlan(event.target.value)}
+              >
+                <option value="bronze">Bronze</option>
+                <option value="silver">Silver</option>
+                <option value="gold">Gold</option>
+              </select>
+            </>
+          )}
 
           <label>Select Video</label>
           <input
@@ -136,7 +167,7 @@ function Upload() {
           )}
 
           <button type="submit" disabled={loading}>
-            {loading ? "Uploading..." : "Upload Video"}
+            {loading ? "Uploading and preparing qualities..." : "Upload Video"}
           </button>
 
         </form>

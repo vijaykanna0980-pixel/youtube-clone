@@ -1,0 +1,167 @@
+.subscription-page {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 18px 0 56px;
+}
+
+.subscription-heading {
+  margin-bottom: 28px;
+  text-align: center;
+}
+
+.subscription-heading h1,
+.subscription-page h2 {
+  color: var(--text);
+}
+
+.subscription-heading p,
+.subscription-summary p,
+.subscription-features p,
+.billing-history > p,
+.subscription-pending p {
+  color: var(--muted);
+}
+
+.subscription-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 18px;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.subscription-summary h2 {
+  margin: 6px 0;
+  text-transform: capitalize;
+}
+
+.subscription-summary p {
+  margin-bottom: 0;
+}
+
+.subscription-label {
+  color: var(--muted);
+  font-size: 13px;
+  text-transform: uppercase;
+}
+
+.subscription-actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+}
+
+.subscription-button,
+.subscription-cancel {
+  display: inline-block;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--accent);
+  color: white;
+  font: inherit;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.subscription-cancel {
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+}
+
+.subscription-cancel:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.subscription-features,
+.subscription-pending,
+.billing-history {
+  margin-top: 30px;
+}
+
+.subscription-features ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 10px 24px;
+  padding-left: 20px;
+  color: var(--muted);
+}
+
+.subscription-pending {
+  padding: 16px 20px;
+  border-left: 4px solid var(--accent);
+  background: var(--surface);
+}
+
+.billing-table-scroll {
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.billing-history table {
+  width: 100%;
+  min-width: 1000px;
+  border-collapse: collapse;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}
+
+.billing-history th,
+.billing-history td {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.billing-history th {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.billing-history td span {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.billing-status {
+  text-transform: capitalize;
+}
+
+.status-paid,
+.subscription-notice {
+  color: #4ade80;
+}
+
+.status-failed,
+.status-cancelled,
+.subscription-error {
+  color: #fb7185;
+}
+
+.status-awaiting_review {
+  color: #fbbf24;
+}
+
+.subscription-alert,
+.subscription-message {
+  margin: 16px 0;
+}
+
+@media (max-width: 650px) {
+  .subscription-page {
+    padding: 12px 0 35px;
+  }
+
+  .subscription-summary {
+    padding: 18px;
+  }
+}
