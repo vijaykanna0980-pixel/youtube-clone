@@ -1,5 +1,20 @@
 # React + Vite
 
+## GitHub Pages preview
+
+The repository deploys the Vite frontend to GitHub Pages through the
+`Deploy frontend to GitHub Pages` workflow on pushes to `main`. In the
+repository settings, set **Pages → Build and deployment → Source** to
+**GitHub Actions**.
+
+The published site is a static frontend preview only. GitHub Pages does not run
+the Node backend, so API-dependent features require a separately hosted backend.
+Set the repository Actions variable `VITE_API_ORIGIN` to that backend's HTTPS
+origin when one is available. Firebase web configuration can be supplied as
+Actions variables named `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
+`VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`,
+`VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID`.
+
 ## Comment translations
 
 The comment translation feature sends requests from the frontend to the backend

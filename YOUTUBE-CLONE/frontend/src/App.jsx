@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { BrowserRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { BrowserRouter, HashRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import "./App.css";
 
 import { useAuth } from "./context/AuthContext";
@@ -33,6 +33,8 @@ const iconShapes = {
     video: <><rect x="3" y="5" width="13" height="14" rx="2" /><path d="m16 10 5-3v10l-5-3" /></>,
     close: <><path d="m18 6-12 12M6 6l12 12" /></>
 };
+
+const Router = import.meta.env.VITE_GITHUB_PAGES === "true" ? HashRouter : BrowserRouter;
 
 function AppIcon({ name, size = 18, className }) {
     return (
@@ -223,9 +225,9 @@ function AppLayout() {
 
 function App() {
     return (
-        <BrowserRouter>
+        <Router>
             <AppLayout />
-        </BrowserRouter>
+        </Router>
     );
 }
 

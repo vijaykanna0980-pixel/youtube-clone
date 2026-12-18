@@ -3,6 +3,7 @@ import { defineConfig } from 'vite'
 
 // https://vite.dev/config/
 export default defineConfig({
+  base: process.env.VITE_GITHUB_PAGES === 'true' ? '/youtube-clone/' : '/',
   server: {
     host: '0.0.0.0',
   },
