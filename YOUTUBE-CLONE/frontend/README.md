@@ -3,8 +3,8 @@
 ## GitHub Pages preview
 
 The repository deploys the Vite frontend to GitHub Pages through the
-`Deploy frontend to GitHub Pages` workflow on pushes to `main`. The workflow
-enables Pages and configures GitHub Actions as its publishing source.
+`Deploy frontend to GitHub Pages` workflow on pushes to `main`. In repository
+settings, set **Pages → Build and deployment → Source** to **GitHub Actions**.
 
 The published site is a static frontend preview only. GitHub Pages does not run
 the Node backend, so API-dependent features require a separately hosted backend.
