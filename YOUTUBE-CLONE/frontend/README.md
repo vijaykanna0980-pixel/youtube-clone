@@ -16,12 +16,12 @@ Actions variables named `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
 
 ## Vercel frontend
 
-The root `vercel.json` builds and deploys this frontend from the nested
-`YOUTUBE-CLONE/frontend` directory and supports client-side routes. Import the
-repository into Vercel and keep the project root at the repository root.
-Configure `VITE_API_ORIGIN` and the `VITE_FIREBASE_*` web settings in Vercel
-project environment variables as needed. This deploys only the frontend;
-backend features require a separately hosted API.
+Import the repository into Vercel and set the project Root Directory to
+`YOUTUBE-CLONE/frontend`. Vercel detects the Vite app, and
+`vercel.json` supports client-side routes. Configure `VITE_API_ORIGIN` and the
+`VITE_FIREBASE_*` web settings in Vercel project environment variables as
+needed. This deploys only the frontend; backend features require a separately
+hosted API.
 
 ## Comment translations
 
