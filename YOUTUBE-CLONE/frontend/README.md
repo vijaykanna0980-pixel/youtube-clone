@@ -14,6 +14,15 @@ Actions variables named `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
 `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`,
 `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID`.
 
+## Vercel frontend
+
+The root `vercel.json` builds and deploys this frontend from the nested
+`YOUTUBE-CLONE/frontend` directory and supports client-side routes. Import the
+repository into Vercel and keep the project root at the repository root.
+Configure `VITE_API_ORIGIN` and the `VITE_FIREBASE_*` web settings in Vercel
+project environment variables as needed. This deploys only the frontend;
+backend features require a separately hosted API.
+
 ## Comment translations
 
 The comment translation feature sends requests from the frontend to the backend
