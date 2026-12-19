@@ -13,6 +13,8 @@ origin when one is available. Firebase web configuration can be supplied as
 Actions variables named `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
 `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`,
 `VITE_FIREBASE_MESSAGING_SENDER_ID`, and `VITE_FIREBASE_APP_ID`.
+Without the Firebase web settings, the app still loads, but sign-in and
+registration are unavailable.
 
 ## Vercel frontend
 

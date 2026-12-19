@@ -36,7 +36,7 @@ function Comments({ videoId }) {
 
     // Get Firebase authentication token
     const getToken = async () => {
-        const user = auth.currentUser;
+        const user = auth?.currentUser;
 
         if (!user) {
             throw new Error("Please login to continue");
@@ -348,7 +348,7 @@ function Comments({ videoId }) {
         setEditText(comment.text);
     };
 
-    const currentUid = auth.currentUser?.uid;
+    const currentUid = auth?.currentUser?.uid;
 
     // Top-level comments
     const topLevelComments = comments.filter(

@@ -11,7 +11,27 @@ const firebaseConfig = {
     appId: import.meta.env.VITE_FIREBASE_APP_ID
 };
 
-const app = initializeApp(firebaseConfig);
+const hasFirebaseConfig = Object.values(firebaseConfig).every(
+    (value) => typeof value === "string" && value.trim().length > 0
+);
 
-export const auth = getAuth(app);
+let app = null;
+let auth = null;
+
+if (hasFirebaseConfig) {
+    try {
+        app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+    } catch (error) {
+        if (error?.code !== "auth/invalid-api-key") throw error;
+    }
+}
+
+export const authConfigurationError = auth
+    ? ""
+    : hasFirebaseConfig
+        ? "Firebase Authentication has an invalid API key."
+        : "Firebase Authentication is not configured for this deployment.";
+
+export { auth };
 export default app;

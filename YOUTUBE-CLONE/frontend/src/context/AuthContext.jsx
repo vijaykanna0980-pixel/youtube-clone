@@ -14,7 +14,7 @@ import {
     updateProfile
 } from "firebase/auth";
 
-import { auth } from "../services/firebase";
+import { auth, authConfigurationError } from "../services/firebase";
 import { apiFetch } from "../services/apiClient";
 import { API_ORIGIN } from "../services/apiOrigin";
 
@@ -32,6 +32,7 @@ export function AuthProvider({ children }) {
     const [sessionStatus, setSessionStatus] = useState("checking");
     const [pendingLogin, setPendingLogin] = useState(null);
     const [securityError, setSecurityError] = useState("");
+    const [authError, setAuthError] = useState(authConfigurationError);
     const [theme, setTheme] = useState("dark");
     const [themeSource, setThemeSource] = useState("automatic");
     const processingRef = useRef(null);
@@ -127,30 +128,49 @@ export function AuthProvider({ children }) {
     };
 
     useEffect(() => {
-        const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
-            if (!currentUser) {
-                firebaseUserRef.current = null;
-                processingRef.current = null;
-                sessionResultRef.current = null;
-                setUser(null);
-                setPendingLogin(null);
-                setSecurityError("");
+        if (!auth) {
+            setSessionStatus("signed_out");
+            setLoading(false);
+            return;
+        }
+
+        const unsubscribe = onAuthStateChanged(
+            auth,
+            (currentUser) => {
+                if (!currentUser) {
+                    firebaseUserRef.current = null;
+                    processingRef.current = null;
+                    sessionResultRef.current = null;
+                    setUser(null);
+                    setPendingLogin(null);
+                    setSecurityError("");
+                    setSessionStatus("signed_out");
+                    setLoading(false);
+                    return;
+                }
+
+                firebaseUserRef.current = currentUser;
+                if (registeringRef.current) return;
+                establishSession(currentUser).catch((error) => {
+                    console.error("Could not establish a verified login session:", error);
+                });
+            },
+            (error) => {
+                console.error("Could not initialize Firebase Authentication:", error);
+                setAuthError(error?.code === "auth/invalid-api-key"
+                    ? "Firebase Authentication has an invalid API key."
+                    : "Firebase Authentication could not be initialized.");
                 setSessionStatus("signed_out");
                 setLoading(false);
-                return;
             }
-
-            firebaseUserRef.current = currentUser;
-            if (registeringRef.current) return;
-            establishSession(currentUser).catch((error) => {
-                console.error("Could not establish a verified login session:", error);
-            });
-        });
+        );
 
         return unsubscribe;
     }, []);
 
     const register = async (name, email, password) => {
+        if (!auth) throw new Error(authConfigurationError);
+
         registeringRef.current = true;
         let firebaseUser;
         try {
@@ -165,6 +185,8 @@ export function AuthProvider({ children }) {
     };
 
     const login = async (email, password) => {
+        if (!auth) throw new Error(authConfigurationError);
+
         let result;
         try {
             result = await signInWithEmailAndPassword(auth, email, password);
@@ -258,6 +280,8 @@ export function AuthProvider({ children }) {
     };
 
     const logout = async () => {
+        if (!auth) throw new Error(authConfigurationError);
+
         await signOut(auth);
         firebaseUserRef.current = null;
         setUser(null);
@@ -274,6 +298,7 @@ export function AuthProvider({ children }) {
                 sessionStatus,
                 pendingLogin,
                 securityError,
+                authError,
                 theme,
                 themeSource,
                 register,

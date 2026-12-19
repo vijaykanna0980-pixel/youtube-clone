@@ -8,6 +8,7 @@ function Login() {
         pendingLogin,
         sessionStatus,
         securityError,
+        authError,
         verifyLoginOtp,
         resendLoginOtp,
         retryLoginVerification,
@@ -19,6 +20,15 @@ function Login() {
     const [code, setCode] = useState("");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
+
+    if (authError) {
+        return (
+            <section className="security-auth-card">
+                <h1>Sign in unavailable</h1>
+                <p role="alert" className="security-error">{authError}</p>
+            </section>
+        );
+    }
 
     const handleLogin = async (event) => {
         event.preventDefault();
