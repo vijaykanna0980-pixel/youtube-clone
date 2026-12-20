@@ -60,12 +60,6 @@ app.use(cors({
     credentials: true,
     exposedHeaders: ["Content-Disposition"]
 }));
-app.post(
-    "/api/payments/webhook",
-    express.raw({ type: "application/json" }),
-    handleWebhook
-);
-app.use(express.json());
 
 app.get("/", (req, res) => {
     res.send("YouTube Clone Backend Running!");
@@ -79,6 +73,13 @@ app.use(async (req, res, next) => {
         next(error);
     }
 });
+
+app.post(
+    "/api/payments/webhook",
+    express.raw({ type: "application/json" }),
+    handleWebhook
+);
+app.use(express.json());
 
 // Existing routes
 app.use("/api/users", userRoutes);
