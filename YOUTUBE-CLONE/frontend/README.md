@@ -20,10 +20,10 @@ web settings, the app still loads, but sign-in and registration are unavailable.
 
 Import the repository into Vercel and set the project Root Directory to
 `YOUTUBE-CLONE/frontend`. Vercel detects the Vite app, and
-`vercel.json` supports client-side routes. Configure `VITE_API_ORIGIN` and the
-`VITE_FIREBASE_*` web settings in Vercel project environment variables as
-needed. This deploys only the frontend; backend features require a separately
-hosted API.
+`vercel.json` supports client-side routes. Set `VITE_API_ORIGIN` to the public
+backend URL (without `/api`) and add the required `VITE_FIREBASE_*` web settings
+in Vercel project environment variables before deploying. This deploys only
+the frontend; backend features require a separately hosted API.
 
 ## Backend on Vercel
 
