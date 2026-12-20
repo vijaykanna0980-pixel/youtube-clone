@@ -25,6 +25,14 @@ backend URL (without `/api`) and add the required `VITE_FIREBASE_*` web settings
 in Vercel project environment variables before deploying. This deploys only
 the frontend; backend features require a separately hosted API.
 
+## Render frontend
+
+The root `render.yaml` defines the frontend as a Render Static Site with a
+React Router fallback rewrite. Create or sync a Render Blueprint from the
+repository to apply this configuration. Set the prompted `VITE_API_ORIGIN` to
+the public backend URL (without `/api`) and provide the Firebase web settings.
+The frontend is a static build and must not run `npm start` as a Web Service.
+
 ## Backend on Vercel
 
 The Express API can be deployed as a separate Vercel project. Set its Root
