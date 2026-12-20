@@ -67,8 +67,18 @@ app.post(
 );
 app.use(express.json());
 
-// Connect MongoDB
-connectDB();
+app.get("/", (req, res) => {
+    res.send("YouTube Clone Backend Running!");
+});
+
+app.use(async (req, res, next) => {
+    try {
+        await connectDB();
+        next();
+    } catch (error) {
+        next(error);
+    }
+});
 
 // Existing routes
 app.use("/api/users", userRoutes);
@@ -110,21 +120,38 @@ app.use("/api/videos", videoRoutes);
 app.use("/api/comments", commentRoutes);
 app.post("/api/translate", translateText);
 
-// Test API
-app.get("/", (req, res) => {
-    res.send("YouTube Clone Backend Running!");
+app.use((error, req, res, next) => {
+    const isDatabaseError = error.code === "MONGO_URI_MISSING" ||
+        /^(Mongo|Mongoose)/.test(error.name || "");
+    console.error("API request failed:", error.code || error.name || "unknown error", error.message);
+    res.status(isDatabaseError ? 503 : 500).json({
+        message: isDatabaseError
+            ? error.code === "MONGO_URI_MISSING"
+                ? "MongoDB is not configured. Set MONGO_URI in the deployment environment."
+                : "MongoDB is unavailable. Check the deployment database connection."
+            : "Internal server error"
+    });
 });
 
 const PORT = process.env.PORT || 5000;
 
-const subscriptionExpiryWorker = setInterval(() => {
-    reconcileExpiredSubscriptions().catch((error) => {
-        console.error("Unable to reconcile expired subscriptions:", error);
-    });
-}, 15 * 60 * 1000);
-subscriptionExpiryWorker.unref();
+if (require.main === module) {
+    connectDB().then(() => {
+        const server = app.listen(PORT, () => {
+            console.log(`Server running on port ${PORT}`);
+        });
+        attachCallSignaling(server, frontendOrigins);
 
-const server = app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT}`);
-});
-attachCallSignaling(server, frontendOrigins);
+        const subscriptionExpiryWorker = setInterval(() => {
+            reconcileExpiredSubscriptions().catch((error) => {
+                console.error("Unable to reconcile expired subscriptions:", error);
+            });
+        }, 15 * 60 * 1000);
+        subscriptionExpiryWorker.unref();
+    }).catch((error) => {
+        console.error("Unable to start backend:", error.message);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = app;

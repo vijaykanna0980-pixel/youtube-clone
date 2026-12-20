@@ -13,6 +13,7 @@
     "test:download-policy": "node scripts/testDownloadPolicy.js",
     "test:subscription-policy": "node scripts/testSubscriptionPolicy.js",
     "test:audio-generation": "node scripts/testAudioGeneration.js",
+    "test:database-config": "node scripts/testDatabaseConfig.js",
     "test:watch-later": "node scripts/testWatchLaterService.js",
     "test:login-security": "node scripts/testLoginSecurity.js",
     "test:comment-moderation": "node scripts/testCommentModeration.js"

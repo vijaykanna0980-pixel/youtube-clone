@@ -3,6 +3,7 @@ const express = require("express");
 const fs = require("fs");
 const mongoose = require("mongoose");
 const multer = require("multer");
+const os = require("os");
 const path = require("path");
 
 const Video = require("../models/Video");
@@ -16,7 +17,9 @@ const { createMediaTicket, verifyMediaTicket } = require("../services/mediaAcces
 const { getLocalVideoPath } = require("../services/videoStorage");
 
 const router = express.Router();
-const uploadDirectory = path.join(__dirname, "..", "uploads");
+const uploadDirectory = process.env.VERCEL
+    ? path.join(os.tmpdir(), "youtube-clone-uploads")
+    : path.join(__dirname, "..", "uploads");
 const allowedTypes = {
     video: {
         "video/mp4": ".mp4",
@@ -62,6 +65,16 @@ const receiveUpload = (req, res, next) => {
 
         next();
     });
+};
+
+const requirePersistentUploadStorage = (req, res, next) => {
+    if (process.env.VERCEL) {
+        return res.status(503).json({
+            message: "Video uploads require persistent object storage, which is not configured for this deployment"
+        });
+    }
+
+    next();
 };
 
 const removeUploadedFiles = async (files) => {
@@ -170,7 +183,13 @@ router.get("/search", async (req, res) => {
     }
 });
 
-router.post("/upload", verifyToken, requireTrustedDevice, receiveUpload, async (req, res) => {
+router.post(
+    "/upload",
+    verifyToken,
+    requireTrustedDevice,
+    requirePersistentUploadStorage,
+    receiveUpload,
+    async (req, res) => {
     const videoFile = req.files?.video?.[0];
     const thumbnailFile = req.files?.thumbnail?.[0];
     const title = String(req.body.title || "").trim();
@@ -179,7 +198,8 @@ router.post("/upload", verifyToken, requireTrustedDevice, receiveUpload, async (
         await removeUploadedFiles(req.files);
         return res.status(400).json({
             message: !title ? "Video title is required" : "Video file is required"
-        });
+            }
+        );
     }
 
     let renditionFiles = [];
