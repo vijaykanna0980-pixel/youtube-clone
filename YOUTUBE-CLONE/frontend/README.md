@@ -30,10 +30,10 @@ hosted API.
 The Express API can be deployed as a separate Vercel project. Set its Root
 Directory to `YOUTUBE-CLONE/frontend/backend` in this repository, or leave the
 Root Directory at the repository root when deploying the standalone backend
-repository. Vercel detects the Express app; no `npm run build` command is
-needed. Add `MONGO_URI` in the Vercel project's environment variables and
-redeploy. `GET /` is a health response; `GET /api/videos` requires a working
-MongoDB connection.
+repository. The backend's `vercel.json` routes requests to its Express
+function; leave the Build Command and Output Directory unset. Add `MONGO_URI`
+in the Vercel project's environment variables and redeploy. `GET /` is a
+health response; `GET /api/videos` requires a working MongoDB connection.
 
 Vercel's function filesystem is not persistent, so video uploads are disabled
 there until persistent object storage is configured. Existing videos must be
