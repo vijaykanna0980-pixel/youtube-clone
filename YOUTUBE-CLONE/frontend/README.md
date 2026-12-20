@@ -40,6 +40,30 @@ there until persistent object storage is configured. Existing videos must be
 moved to object storage for playback. WebSocket-based meetings also require a
 separate host that supports persistent WebSocket connections.
 
+## MongoDB Atlas and Render
+
+MongoDB Atlas is the hosted database; MongoDB Compass is only a desktop client.
+Create an Atlas cluster and database user, then copy the Node.js connection URI
+from **Connect → Drivers**. Put it in the backend host's `MONGO_URI` environment
+variable, replacing the URI's username and password with the database user's
+credentials. URL-encode special characters in the username or password if you
+edit the URI manually. Do not put the URI in frontend variables or commit it to
+GitHub. Allow the host's outbound IP addresses in Atlas **Network Access**.
+
+The root `render.yaml` configures a Render web service with backend root
+directory `YOUTUBE-CLONE/frontend/backend`, build command `npm ci`, and start
+command `npm start`. Create the service from the Blueprint and fill in the
+prompted `MONGO_URI` and `FRONTEND_ORIGIN` values. Set `FRONTEND_ORIGIN` to the
+exact deployed frontend origin. For Vercel, use the backend directory as the
+Root Directory and add the same environment variables in project settings;
+leave the build command unset.
+
+For Firebase-protected API routes, also set `FIREBASE_SERVICE_ACCOUNT_JSON` to
+the Firebase Admin service-account JSON in the host's private environment
+settings. Never commit the service-account JSON. Render's local upload directory
+is ephemeral unless backed by persistent storage; use object storage for video
+files that must survive restarts or redeployments.
+
 ## Comment translations
 
 The comment translation feature sends requests from the frontend to the backend

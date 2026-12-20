@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "YouTube Clone Backend",
   "engines": {
-    "node": ">=24"
+    "node": ">=24 <25"
   },
   "main": "server.js",
   "scripts": {
@@ -17,6 +17,12 @@
     "test:watch-later": "node scripts/testWatchLaterService.js",
     "test:login-security": "node scripts/testLoginSecurity.js",
     "test:comment-moderation": "node scripts/testCommentModeration.js"
+  },
+  "allowScripts": {
+    "@ffmpeg-installer/linux-x64@4.1.0": true,
+    "@ffprobe-installer/linux-x64@5.2.0": true,
+    "@firebase/util@1.15.3": true,
+    "protobufjs": false
   },
   "keywords": [],
   "author": "",

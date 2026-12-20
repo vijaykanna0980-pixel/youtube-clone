@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: youtube-clone-backend
+    runtime: node
+    rootDir: YOUTUBE-CLONE/frontend/backend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/videos
+    envVars:
+      - key: MONGO_URI
+        sync: false
+      - key: FRONTEND_ORIGIN
+        sync: false
+      - key: FIREBASE_SERVICE_ACCOUNT_JSON
+        sync: false
+      - key: MEDIA_ACCESS_SECRET
+        generateValue: true
