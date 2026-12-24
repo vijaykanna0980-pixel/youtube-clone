@@ -20,9 +20,18 @@ const audioRoutes = require("./routes/audioRoutes");
 const { handleWebhook } = require("./controllers/paymentController");
 const attachCallSignaling = require("./services/callSignaling");
 const app = express();
+const normalizeOrigin = (origin) => {
+    try {
+        return new URL(origin).origin;
+    } catch (error) {
+        console.error("Ignoring invalid FRONTEND_ORIGIN:", error.message);
+        return null;
+    }
+};
+
 const frontendOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:5173")
     .split(",")
-    .map((origin) => origin.trim())
+    .map(normalizeOrigin)
     .filter(Boolean);
 if (process.env.NODE_ENV !== "production") {
     const privateAddresses = Object.values(os.networkInterfaces())
@@ -50,8 +59,13 @@ if (process.env.NODE_ENV !== "production") {
         }
     }
 }
-const trustedProxyHops = Number.parseInt(process.env.TRUST_PROXY || "0", 10);
-if (Number.isInteger(trustedProxyHops) && trustedProxyHops > 0) {
+const configuredProxyHops = Number.parseInt(process.env.TRUST_PROXY || "0", 10);
+const trustedProxyHops = Number.isInteger(configuredProxyHops) && configuredProxyHops > 0
+    ? configuredProxyHops
+    : process.env.VERCEL
+        ? 1
+        : 0;
+if (trustedProxyHops > 0) {
     app.set("trust proxy", trustedProxyHops);
 }
 
@@ -63,6 +77,15 @@ app.use(cors({
 
 app.get("/", (req, res) => {
     res.send("YouTube Clone Backend Running!");
+});
+
+app.get("/api/health", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    res.json({
+        status: "ok",
+        service: "youtube-clone-backend",
+        vercel: Boolean(process.env.VERCEL)
+    });
 });
 
 app.use(async (req, res, next) => {
