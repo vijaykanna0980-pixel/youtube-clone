@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "YouTube Clone Backend",
   "engines": {
-    "node": ">=20.19.1 <25"
+    "node": ">=24 <25"
   },
   "main": "server.js",
   "scripts": {

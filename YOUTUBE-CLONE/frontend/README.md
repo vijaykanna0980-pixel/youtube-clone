@@ -162,7 +162,8 @@ multiple backend instances; the development fallback changes on restart.
 
 ## Login security and appearance
 
-The backend requires Node.js 24 or newer for its offline GeoIP database.
+The backend runs on Node.js 24, which is required for Firebase Admin and its
+authentication dependencies as well as the offline GeoIP database.
 Successful Firebase sign-ins are checked by the backend. A browser/device,
 public IP address, or approximate GeoIP location that is not already trusted
 requires a six-digit code sent to the account's registered email before the
