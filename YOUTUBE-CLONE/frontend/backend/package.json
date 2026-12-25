@@ -24,6 +24,9 @@
     "@firebase/util@1.15.3": true,
     "protobufjs": false
   },
+  "overrides": {
+    "jose": "4.15.9"
+  },
   "keywords": [],
   "author": "",
   "license": "ISC",
