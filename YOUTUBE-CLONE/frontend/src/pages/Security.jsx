@@ -173,8 +173,9 @@ function Security() {
             <section className="security-panel">
                 <h2>Email login verification</h2>
                 <p>
-                    New or untrusted devices must enter a one-time code sent to
-                    your registered email address ({user.email}).
+                    Each email/password sign-in requires a one-time code sent to
+                    your registered email address ({user.email}). A saved, trusted
+                    browser session may be restored without another code.
                 </p>
             </section>
 

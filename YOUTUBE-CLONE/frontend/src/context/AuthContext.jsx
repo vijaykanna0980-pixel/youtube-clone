@@ -37,7 +37,7 @@ export function AuthProvider({ children }) {
     const [themeSource, setThemeSource] = useState("automatic");
     const processingRef = useRef(null);
     const sessionResultRef = useRef(null);
-    const registeringRef = useRef(false);
+    const authActionRef = useRef(false);
     const firebaseUserRef = useRef(null);
 
     const applyTheme = (nextTheme) => {
@@ -46,8 +46,8 @@ export function AuthProvider({ children }) {
         applyThemeToDocument(nextTheme);
     };
 
-    const establishSession = async (firebaseUser) => {
-        if (sessionResultRef.current?.uid === firebaseUser.uid) {
+    const establishSession = async (firebaseUser, { forceEmailOtp = false } = {}) => {
+        if (!forceEmailOtp && sessionResultRef.current?.uid === firebaseUser.uid) {
             return sessionResultRef.current.result;
         }
         if (processingRef.current?.uid === firebaseUser.uid) {
@@ -69,7 +69,8 @@ export function AuthProvider({ children }) {
                 },
                 body: JSON.stringify({
                     name: firebaseUser.displayName || "User",
-                    profileImage: firebaseUser.photoURL || ""
+                    profileImage: firebaseUser.photoURL || "",
+                    forceEmailOtp
                 })
             });
             const data = await response.json();
@@ -131,7 +132,7 @@ export function AuthProvider({ children }) {
                 }
 
                 firebaseUserRef.current = currentUser;
-                if (registeringRef.current) return;
+                if (authActionRef.current) return;
                 establishSession(currentUser).catch((error) => {
                     console.error("Could not establish a verified login session:", error);
                 });
@@ -152,14 +153,14 @@ export function AuthProvider({ children }) {
     const register = async (name, email, password) => {
         if (!auth) throw new Error(authConfigurationError);
 
-        registeringRef.current = true;
+        authActionRef.current = true;
         let firebaseUser;
         try {
             const result = await createUserWithEmailAndPassword(auth, email, password);
             firebaseUser = result.user;
             await updateProfile(firebaseUser, { displayName: name });
         } finally {
-            registeringRef.current = false;
+            authActionRef.current = false;
         }
 
         return establishSession(firebaseUser);
@@ -168,22 +169,34 @@ export function AuthProvider({ children }) {
     const login = async (email, password) => {
         if (!auth) throw new Error(authConfigurationError);
 
-        let result;
+        sessionResultRef.current = null;
+        processingRef.current = null;
+        authActionRef.current = true;
         try {
-            result = await signInWithEmailAndPassword(auth, email, password);
-        } catch (error) {
+            let result;
             try {
-                await apiFetch(`${API}/security/attempt`, {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ email })
-                });
-            } catch (auditError) {
-                console.error("Could not record failed sign-in attempt:", auditError);
+                result = await signInWithEmailAndPassword(auth, email, password);
+            } catch (error) {
+                try {
+                    await apiFetch(`${API}/security/attempt`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ email })
+                    });
+                } catch (auditError) {
+                    console.error("Could not record failed sign-in attempt:", auditError);
+                }
+                throw error;
             }
+
+            const sessionPromise = establishSession(result.user, { forceEmailOtp: true });
+            authActionRef.current = false;
+            return await sessionPromise;
+        } catch (error) {
             throw error;
+        } finally {
+            authActionRef.current = false;
         }
-        return establishSession(result.user);
     };
 
     const verifyLoginOtp = async (code) => {

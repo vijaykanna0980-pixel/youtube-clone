@@ -104,8 +104,8 @@ function Login() {
             <section className="security-auth-card">
                 <h1>Verify this login</h1>
                 <p>
-                    This browser, device, network, or location is new. Enter the six-digit
-                    code sent to {pendingLogin?.maskedEmail || "your registered email"}.
+                    Enter the six-digit code sent to
+                    {" "}{pendingLogin?.maskedEmail || "your registered email"} to finish signing in.
                 </p>
                 <form onSubmit={handleVerify} className="security-otp-form">
                     <label htmlFor="login-otp">Email verification code</label>

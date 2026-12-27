@@ -346,7 +346,10 @@ const startLogin = async (req, res) => {
             (device) => device.tokenHash === deviceTokenHash
         );
 
-        if (matchesTrustedDevice(trustedDevice, deviceTokenHash, metadata, now)) {
+        if (
+            req.body?.forceEmailOtp !== true &&
+            matchesTrustedDevice(trustedDevice, deviceTokenHash, metadata, now)
+        ) {
             trustedDevice.lastSeenAt = now;
             const themePreference = applyAutomaticTheme(user, now);
             await Promise.all([

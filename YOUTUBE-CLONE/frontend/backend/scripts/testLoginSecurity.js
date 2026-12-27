@@ -297,6 +297,35 @@ const startUser = {
     themePreference: "dark",
     themePreferenceSource: "automatic"
 };
+const trustedToken = "known-device-token";
+const startRequest = {
+    user: { uid: startUser.firebaseUid, email: startUser.email },
+    body: {
+        name: startUser.name,
+        profileImage: "https://example.com/avatar.png",
+        forceEmailOtp: true
+    },
+    ip: "127.0.0.1",
+    headers: {
+        cookie: `${DEVICE_COOKIE_NAME}=${trustedToken}`,
+        "user-agent": "Mozilla/5.0 Chrome/131.0.0.0"
+    }
+};
+startUser.trustedDevices = [{
+    tokenHash: hashSecret(trustedToken),
+    ...getLoginMetadata(startRequest),
+    trustedAt: new Date(),
+    lastSeenAt: new Date(),
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000)
+}];
+assert.equal(
+    matchesTrustedDevice(
+        startUser.trustedDevices[0],
+        hashSecret(trustedToken),
+        getLoginMetadata(startRequest)
+    ),
+    true
+);
 User.findOneAndUpdate = (filter, update, options) => {
     synchronizedProfile = { filter, update, options };
     return { select: async () => startUser };
@@ -334,15 +363,7 @@ const loginResponse = {
     }
 };
 try {
-    await startLogin(
-        {
-            user: { uid: startUser.firebaseUid, email: startUser.email },
-            body: { name: startUser.name, profileImage: "https://example.com/avatar.png" },
-            ip: "127.0.0.1",
-            headers: { "user-agent": "Mozilla/5.0 Chrome/131.0.0.0" }
-        },
-        loginResponse
-    );
+    await startLogin(startRequest, loginResponse);
     assert.equal(loginResponse.statusCode, 202);
     assert.equal(loginResponse.payload.verificationMethod, "email");
     assert.equal(loginResponse.payload.maskedEmail, "r*********@example.com");

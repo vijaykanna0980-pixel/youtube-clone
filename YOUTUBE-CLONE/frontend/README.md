@@ -167,10 +167,12 @@ The backend runs on Node.js 24, which is required for Firebase Admin and its
 authentication dependencies as well as the offline GeoIP database.
 Successful Firebase sign-ins are checked by the backend. A browser/device,
 public IP address, or approximate GeoIP location that is not already trusted
-must pass email verification before protected API routes are available. New
-accounts and untrusted devices receive a six-digit code at the email address
-registered with Firebase. Challenges expire after ten minutes, allow five
-attempts, and successful verification trusts that browser for 30 days by default.
+must pass email verification before protected API routes are available. Every
+explicit email/password sign-in sends a six-digit code to the address registered
+with Firebase, including sign-ins from trusted devices. A saved, trusted browser
+session can be restored without asking for the password again. Challenges expire
+after ten minutes, allow five attempts, and successful verification trusts that
+browser for 30 days by default.
 
 Login verification uses Brevo's HTTPS transactional email API when
 `BREVO_API_KEY` and `BREVO_FROM` are configured. Verify the sender address in
