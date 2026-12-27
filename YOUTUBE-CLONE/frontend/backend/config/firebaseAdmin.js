@@ -22,10 +22,17 @@ if (getApps().length > 0) {
         serviceAccount = require(serviceAccountPath);
     }
 
-    const credential = serviceAccount ? cert(serviceAccount) : applicationDefault();
+    const privateKey = process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, "\n");
+    const clientEmail = process.env.FIREBASE_CLIENT_EMAIL || serviceAccount?.client_email;
+    const projectId = process.env.FIREBASE_PROJECT_ID || serviceAccount?.project_id;
+    const credential = privateKey && clientEmail
+        ? cert({ projectId, clientEmail, privateKey })
+        : serviceAccount
+            ? cert(serviceAccount)
+            : applicationDefault();
 
     module.exports = initializeApp({
         credential,
-        projectId: process.env.FIREBASE_PROJECT_ID || serviceAccount?.project_id
+        projectId
     });
 }
