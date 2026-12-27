@@ -156,7 +156,9 @@ plans are treated as Free immediately and a background worker persists the
 downgrade without altering user history.
 
 Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, and
-optionally `SUPPORT_EMAIL` to deliver the invoice and payment receipt email.
+optionally `SUPPORT_EMAIL` to deliver invoice and payment receipt emails.
+For login verification, configure `RESEND_API_KEY` and `RESEND_FROM` instead;
+login OTPs use Resend's HTTPS API whenever `RESEND_API_KEY` is set.
 Without SMTP configuration, the verified subscription is still activated and
 the dashboard reports that email delivery is not configured. Set a stable,
 private `MEDIA_ACCESS_SECRET` for signed premium playback links when deploying
@@ -171,11 +173,13 @@ public IP address, or approximate GeoIP location that is not already trusted
 requires a six-digit code sent to the account's registered email before the
 frontend or protected API routes are available. Login challenges expire after
 10 minutes and allow five attempts; successful verification trusts that
-browser for 30 days by default. Configure the SMTP settings above before
-enabling this flow: when email delivery is unavailable, an untrusted login is
-blocked rather than silently bypassing verification.
+browser for 30 days by default. For Render, configure `RESEND_API_KEY` and
+`RESEND_FROM` using a sender address from a verified Resend domain; this avoids
+outbound SMTP connection restrictions. When email delivery is unavailable, an
+untrusted login is blocked rather than silently bypassing verification.
 The hourly OTP limit counts only codes whose email delivery succeeded; failed
-SMTP attempts do not consume the limit.
+email-delivery attempts do not consume the limit. Subscription receipts
+continue to use SMTP.
 For Gmail SMTP use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail
 address for both `SMTP_USER` and `SMTP_FROM`, and a Google App Password for
 `SMTP_PASS` (not the regular account password). Enable 2-Step Verification

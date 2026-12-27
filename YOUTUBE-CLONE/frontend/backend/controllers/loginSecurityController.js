@@ -38,7 +38,25 @@ const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
 
 const getEmailDeliveryErrorMessage = (error) => {
     if (error.code === "LOGIN_EMAIL_NOT_CONFIGURED") {
-        return "Login verification email is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in backend/.env, then restart the backend.";
+        return process.env.RESEND_API_KEY?.trim()
+            ? "Login verification email is not configured. Set RESEND_FROM to a sender address verified with Resend."
+            : "Login verification email is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in backend/.env, then restart the backend.";
+    }
+
+    if (error.code === "RESEND_AUTH_FAILED") {
+        return "Resend rejected the API key. Check RESEND_API_KEY in the backend environment.";
+    }
+
+    if (error.code === "RESEND_SENDER_REJECTED") {
+        return "Resend rejected the sender address. Verify the sending domain and set RESEND_FROM to an approved address.";
+    }
+
+    if (["RESEND_NETWORK_ERROR", "RESEND_TIMEOUT"].includes(error.code)) {
+        return "The backend could not reach Resend over HTTPS. Check outbound HTTPS access and the Resend service status.";
+    }
+
+    if (error.code === "RESEND_REQUEST_FAILED") {
+        return "Resend could not accept the verification email. Check RESEND_FROM and the Resend account's sending limits.";
     }
 
     if (error.code === "EAUTH" || error.responseCode === 535) {
@@ -83,17 +101,61 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
 })[character]);
 
 const sendOtpEmail = async (user, otp, expiryMinutes) => {
-    const { from, transporter } = getMailer();
-    await transporter.sendMail({
-        from,
-        to: user.email,
-        subject: "PlayTime login verification code",
-        text: `Your PlayTime login code is ${otp}. It expires in ${expiryMinutes} minutes. If you did not request this, secure your account immediately.`,
-        html: `<p>Hello ${escapeHtml(user.name)},</p>
+    const subject = "PlayTime login verification code";
+    const text = `Your PlayTime login code is ${otp}. It expires in ${expiryMinutes} minutes. If you did not request this, secure your account immediately.`;
+    const html = `<p>Hello ${escapeHtml(user.name)},</p>
             <p>Your PlayTime login verification code is:</p>
             <p style="font-size:24px;font-weight:bold;letter-spacing:5px">${otp}</p>
-            <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`
-    });
+            <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`;
+    const resendApiKey = process.env.RESEND_API_KEY?.trim();
+
+    if (resendApiKey) {
+        const from = process.env.RESEND_FROM?.trim();
+        if (!from) {
+            const error = new Error("RESEND_FROM is required when Resend is enabled");
+            error.code = "LOGIN_EMAIL_NOT_CONFIGURED";
+            throw error;
+        }
+
+        let response;
+        try {
+            response = await fetch("https://api.resend.com/emails", {
+                method: "POST",
+                headers: {
+                    Authorization: `Bearer ${resendApiKey}`,
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    from,
+                    to: user.email,
+                    subject,
+                    text,
+                    html
+                }),
+                signal: AbortSignal.timeout(15000)
+            });
+        } catch (cause) {
+            const error = new Error("Resend email request failed", { cause });
+            error.code = cause.name === "TimeoutError" || cause.name === "AbortError"
+                ? "RESEND_TIMEOUT"
+                : "RESEND_NETWORK_ERROR";
+            throw error;
+        }
+
+        if (!response.ok) {
+            const error = new Error(`Resend rejected the verification email with HTTP ${response.status}`);
+            error.code = response.status === 401 || response.status === 403
+                ? "RESEND_AUTH_FAILED"
+                : response.status === 422
+                    ? "RESEND_SENDER_REJECTED"
+                    : "RESEND_REQUEST_FAILED";
+            throw error;
+        }
+        return;
+    }
+
+    const { from, transporter } = getMailer();
+    await transporter.sendMail({ from, to: user.email, subject, text, html });
 };
 
 const maskEmail = (email) => {
@@ -547,6 +609,7 @@ module.exports = {
     recordFailedPasswordLogin,
     resendLoginOtp,
     revokeTrustedDevice,
+    sendOtpEmail,
     startLogin,
     updateThemePreference,
     verifyLoginOtp

@@ -16,9 +16,12 @@ const LoginEvent = require("../models/LoginEvent");
 const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
 const {
     countRecentLoginCodes,
-    getEmailDeliveryErrorMessage
+    getEmailDeliveryErrorMessage,
+    sendOtpEmail
 } = require("../controllers/loginSecurityController");
 
+const originalResendApiKey = process.env.RESEND_API_KEY;
+delete process.env.RESEND_API_KEY;
 assert.match(
     getEmailDeliveryErrorMessage({ code: "LOGIN_EMAIL_NOT_CONFIGURED" }),
     /SMTP_HOST/
@@ -35,6 +38,8 @@ assert.match(
     getEmailDeliveryErrorMessage({ code: "ETIMEDOUT" }),
     /SMTP server/
 );
+if (originalResendApiKey === undefined) delete process.env.RESEND_API_KEY;
+else process.env.RESEND_API_KEY = originalResendApiKey;
 
 const automaticPreference = { themePreference: "dark", themePreferenceSource: "automatic" };
 assert.equal(applyAutomaticTheme(automaticPreference, new Date("2026-12-14T23:30:00.000Z")), "light");
@@ -126,6 +131,37 @@ assert.equal(
 );
 
 const runMiddlewareTests = async () => {
+const originalFetch = global.fetch;
+const originalResendFrom = process.env.RESEND_FROM;
+const originalApiKey = process.env.RESEND_API_KEY;
+let resendRequest;
+process.env.RESEND_API_KEY = "test-api-key";
+process.env.RESEND_FROM = "PlayTime <login@example.com>";
+global.fetch = async (url, options) => {
+    resendRequest = { url, options };
+    return { ok: true, status: 200 };
+};
+try {
+    await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
+    assert.equal(resendRequest.url, "https://api.resend.com/emails");
+    assert.equal(resendRequest.options.headers.Authorization, "Bearer test-api-key");
+    const resendPayload = JSON.parse(resendRequest.options.body);
+    assert.equal(resendPayload.to, "user@example.com");
+    assert.match(resendPayload.html, /&lt;User&gt;/);
+
+    global.fetch = async () => ({ ok: false, status: 403 });
+    await assert.rejects(
+        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
+        { code: "RESEND_AUTH_FAILED" }
+    );
+} finally {
+    global.fetch = originalFetch;
+    if (originalResendFrom === undefined) delete process.env.RESEND_FROM;
+    else process.env.RESEND_FROM = originalResendFrom;
+    if (originalApiKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = originalApiKey;
+}
+
 const originalCountDocuments = LoginEvent.countDocuments;
 let loginEventQuery;
 LoginEvent.countDocuments = (query) => {
