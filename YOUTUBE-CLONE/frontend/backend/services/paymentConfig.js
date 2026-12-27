@@ -46,22 +46,51 @@ const billingPeriods = [
     { period: "yearly", months: 12, label: "Yearly" }
 ];
 
-const getConfiguredAmount = (plan, period) => {
-    const key = `SUBSCRIPTION_${plan.toUpperCase()}_${period.toUpperCase()}_PRICE_PAISE`;
-    const legacyPeriodKey = `RAZORPAY_${plan.toUpperCase()}_${period.toUpperCase()}_PRICE_PAISE`;
-    const legacyMonthlyKey = `RAZORPAY_${plan.toUpperCase()}_PRICE_PAISE`;
-    const configuredPrice = process.env[key] ??
-        process.env[legacyPeriodKey] ??
-        (period === "monthly" ? process.env[legacyMonthlyKey] : undefined);
-    const amount = configuredPrice === undefined || configuredPrice.trim() === ""
-        ? null
-        : Number(configuredPrice);
+const defaultMonthlyPricesPaise = {
+    bronze: 10000,
+    silver: 20000,
+    gold: 30000
+};
 
-    if (amount !== null && (!Number.isSafeInteger(amount) || amount < 100)) {
+const parseConfiguredAmount = (configuredPrice, key) => {
+    if (configuredPrice === undefined || configuredPrice.trim() === "") return undefined;
+
+    const amount = Number(configuredPrice);
+    if (!Number.isSafeInteger(amount) || amount < 100) {
         throw new Error(`${key} must be at least 100 paise (INR 1.00)`);
     }
-
     return amount;
+};
+
+const getConfiguredAmount = (plan, period) => {
+    const planKey = plan.toUpperCase();
+    const periodKey = period.toUpperCase();
+    const monthlyKey = `SUBSCRIPTION_${planKey}_MONTHLY_PRICE_PAISE`;
+    const legacyMonthlyKey = `RAZORPAY_${planKey}_PRICE_PAISE`;
+    const monthlyAmount = parseConfiguredAmount(
+        process.env[monthlyKey] ?? process.env[legacyMonthlyKey],
+        monthlyKey
+    ) ?? defaultMonthlyPricesPaise[plan];
+
+    if (period === "monthly") return monthlyAmount;
+
+    const periodPriceKey = `SUBSCRIPTION_${planKey}_${periodKey}_PRICE_PAISE`;
+    const legacyPeriodKey = `RAZORPAY_${planKey}_${periodKey}_PRICE_PAISE`;
+    const periodAmount = parseConfiguredAmount(
+        process.env[periodPriceKey] ?? process.env[legacyPeriodKey],
+        periodPriceKey
+    );
+    if (periodAmount !== undefined) return periodAmount;
+
+    const billingPeriod = billingPeriods.find((item) => item.period === period);
+    if (!billingPeriod) {
+        throw new Error(`Unsupported billing period: ${period}`);
+    }
+
+    return parseConfiguredAmount(
+        String(monthlyAmount * billingPeriod.months),
+        periodPriceKey
+    );
 };
 
 const getPaymentConfig = () => {

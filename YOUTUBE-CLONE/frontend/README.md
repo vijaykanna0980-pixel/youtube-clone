@@ -131,19 +131,18 @@ the admin page at `/admin/payments`.
 ## Subscription management and payments
 
 The Plans page compares Free, Bronze, Silver, and Gold benefits and monthly,
-quarterly, and yearly terms. Configure `UPI_VPA` and `UPI_PAYEE_NAME` in
-`backend/.env`, then set prices in paise with
-`SUBSCRIPTION_<PLAN>_<PERIOD>_PRICE_PAISE`. Legacy `RAZORPAY_<PLAN>_<PERIOD>_PRICE_PAISE`
-price variables remain supported for existing deployments.
+quarterly, and yearly terms. Default monthly prices are Bronze ₹100, Silver
+₹200, and Gold ₹300. Quarterly and yearly prices scale by 3 and 12 respectively;
+set `SUBSCRIPTION_<PLAN>_<PERIOD>_PRICE_PAISE` to override any amount. Legacy
+`RAZORPAY_<PLAN>_<PERIOD>_PRICE_PAISE` price variables remain supported.
 
-Customers open their UPI app, pay the displayed amount, and submit the
-transaction reference. A subscription stays unchanged while the payment is
-pending review. An administrator with a trusted login opens `/admin/payments`,
-checks the actual bank/UPI receipt, and approves or rejects the request. Never
-approve a reference based only on the customer's submission. This manual flow
-does not charge a payment-gateway fee from this application, but the customer's
-bank or UPI provider may apply its own terms or fees. Manual review is required;
-it is not an instant or automated payment confirmation.
+Set `UPI_VPA` to the merchant's real UPI ID and `UPI_PAYEE_NAME` to its
+registered name in the backend environment. The Plans page opens Google Pay
+using a UPI intent on supported devices and also offers a generic UPI link.
+Customers submit their UTR after payment; an administrator with a trusted login
+must verify the actual bank/UPI receipt and approve it before membership is
+activated. Never approve a reference based only on the customer's submission.
+Direct UPI intents do not provide automatic payment confirmation.
 
 Paid subscriptions use calendar-month terms: one month, three months, or twelve
 months. Upgrades start immediately and replace unused time on the previous

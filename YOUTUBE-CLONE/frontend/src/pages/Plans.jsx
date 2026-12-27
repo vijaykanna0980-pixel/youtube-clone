@@ -106,16 +106,13 @@ function Plans() {
         plan.periods?.find((item) => item.period === period);
     const selectedPlanDetails = plans.find((plan) => plan.plan === selectedPlan);
     const selectedPeriodDetails = selectedPlanDetails && getPlanPeriod(selectedPlanDetails);
-    const selectedPriceEnv = selectedPlan
-        ? `SUBSCRIPTION_${selectedPlan.toUpperCase()}_${period.toUpperCase()}_PRICE_PAISE`
-        : "";
 
     return (
         <main className="plans-page">
             <header className="plans-heading">
                 <span className="downloads-eyebrow">MEMBERSHIP</span>
                 <h1>Plans for every viewer</h1>
-                <p>Compare benefits, choose a billing period, and manage renewals from your subscription dashboard.</p>
+                <p>Pay with Google Pay or another UPI app. Membership activates after your payment is reviewed.</p>
             </header>
 
             {error && <p className="plans-message plans-error" role="alert">{error}</p>}
@@ -222,7 +219,7 @@ function Plans() {
                         </button>
                     ) : (
                         <p className="plans-checkout-unavailable" role="status">
-                            To enable manual UPI payments, configure <code>UPI_VPA</code> and <code>{selectedPriceEnv}</code> in <code>YOUTUBE-CLONE/frontend/backend/.env</code>, then restart the backend.
+                            To enable Google Pay and UPI checkout, configure <code>UPI_VPA</code> and <code>UPI_PAYEE_NAME</code> in the backend environment, then restart or redeploy the backend.
                         </p>
                     )}
                 </section>
@@ -276,7 +273,7 @@ function Plans() {
                 plan.periods?.some((item) => item.period === period && item.checkoutEnabled)
             ) && (
                 <p className="plans-configuration">
-                    Manual UPI checkout for {period} plans requires a UPI ID and configured prices in the backend environment.
+                    Google Pay and UPI checkout require a merchant UPI ID in the backend environment.
                 </p>
             )}
 

@@ -103,6 +103,7 @@ assert.equal(
 
 const priceKeys = [
     "UPI_VPA",
+    "UPI_PAYEE_NAME",
     ...["BRONZE", "SILVER", "GOLD"].flatMap((plan) =>
         ["MONTHLY", "QUARTERLY", "YEARLY"].map(
             (period) => `SUBSCRIPTION_${plan}_${period}_PRICE_PAISE`
@@ -139,8 +140,28 @@ assert.equal(bronzeMonthly.amount, 9900);
 assert.equal(bronzeMonthly.checkoutEnabled, true);
 assert.equal(
     configuredPlans.find((plan) => plan.plan === "silver")
+        .periods.find((period) => period.period === "monthly").amount,
+    20000
+);
+assert.equal(
+    configuredPlans.find((plan) => plan.plan === "silver")
         .periods.find((period) => period.period === "monthly").checkoutEnabled,
-    false
+    true
+);
+assert.equal(
+    configuredPlans.find((plan) => plan.plan === "gold")
+        .periods.find((period) => period.period === "monthly").amount,
+    30000
+);
+assert.equal(
+    configuredPlans.find((plan) => plan.plan === "bronze")
+        .periods.find((period) => period.period === "quarterly").amount,
+    29700
+);
+assert.equal(
+    configuredPlans.find((plan) => plan.plan === "bronze")
+        .periods.find((period) => period.period === "yearly").amount,
+    118800
 );
 priceKeys.forEach((key) => {
     if (previousValues[key] === undefined) delete process.env[key];
