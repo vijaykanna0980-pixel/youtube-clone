@@ -149,10 +149,20 @@ try {
     assert.equal(resendPayload.to, "user@example.com");
     assert.match(resendPayload.html, /&lt;User&gt;/);
 
-    global.fetch = async () => ({ ok: false, status: 403 });
+    global.fetch = async () => ({ ok: false, status: 401 });
     await assert.rejects(
         sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
         { code: "RESEND_AUTH_FAILED" }
+    );
+
+    global.fetch = async () => ({ ok: false, status: 403 });
+    await assert.rejects(
+        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
+        { code: "RESEND_ACCESS_DENIED" }
+    );
+    assert.match(
+        getEmailDeliveryErrorMessage({ code: "RESEND_ACCESS_DENIED" }),
+        /onboarding sender/
     );
 } finally {
     global.fetch = originalFetch;

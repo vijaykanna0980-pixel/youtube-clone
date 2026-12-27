@@ -175,8 +175,11 @@ frontend or protected API routes are available. Login challenges expire after
 10 minutes and allow five attempts; successful verification trusts that
 browser for 30 days by default. For Render, configure `RESEND_API_KEY` and
 `RESEND_FROM` using a sender address from a verified Resend domain; this avoids
-outbound SMTP connection restrictions. When email delivery is unavailable, an
-untrusted login is blocked rather than silently bypassing verification.
+outbound SMTP connection restrictions. Resend's `onboarding@resend.dev` sender
+is for testing and can only deliver to the Resend account's own email address.
+Verify a domain before sending login codes to other users. When email delivery
+is unavailable, an untrusted login is blocked rather than silently bypassing
+verification.
 The hourly OTP limit counts only codes whose email delivery succeeded; failed
 email-delivery attempts do not consume the limit. Subscription receipts
 continue to use SMTP.

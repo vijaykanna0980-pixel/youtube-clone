@@ -34,7 +34,7 @@ const createUser = async (req, res) => {
                 profileImage: profileImage || ""
             },
             {
-                new: true,
+                returnDocument: "after",
                 upsert: true,
                 runValidators: true
             }

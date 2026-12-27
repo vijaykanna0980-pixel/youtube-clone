@@ -47,6 +47,10 @@ const getEmailDeliveryErrorMessage = (error) => {
         return "Resend rejected the API key. Check RESEND_API_KEY in the backend environment.";
     }
 
+    if (error.code === "RESEND_ACCESS_DENIED") {
+        return "Resend denied this send. The onboarding sender can only send to your Resend account email; verify a domain and use its address in RESEND_FROM to send to other users.";
+    }
+
     if (error.code === "RESEND_SENDER_REJECTED") {
         return "Resend rejected the sender address. Verify the sending domain and set RESEND_FROM to an approved address.";
     }
@@ -144,11 +148,13 @@ const sendOtpEmail = async (user, otp, expiryMinutes) => {
 
         if (!response.ok) {
             const error = new Error(`Resend rejected the verification email with HTTP ${response.status}`);
-            error.code = response.status === 401 || response.status === 403
+            error.code = response.status === 401
                 ? "RESEND_AUTH_FAILED"
-                : response.status === 422
-                    ? "RESEND_SENDER_REJECTED"
-                    : "RESEND_REQUEST_FAILED";
+                : response.status === 403
+                    ? "RESEND_ACCESS_DENIED"
+                    : response.status === 422
+                        ? "RESEND_SENDER_REJECTED"
+                        : "RESEND_REQUEST_FAILED";
             throw error;
         }
         return;
@@ -333,7 +339,7 @@ const verifyLoginOtp = async (req, res) => {
                 attempts: { $lt: MAX_OTP_ATTEMPTS }
             },
             { $inc: { attempts: 1 } },
-            { new: true }
+            { returnDocument: "after" }
         );
         if (!challenge) {
             return res.status(400).json({
