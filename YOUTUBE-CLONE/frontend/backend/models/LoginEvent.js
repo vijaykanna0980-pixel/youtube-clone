@@ -20,6 +20,12 @@ const loginEventSchema = new mongoose.Schema({
             "otp_delivery_failed",
             "otp_rate_limited",
             "otp_failed",
+            "authenticator_setup_required",
+            "authenticator_setup_failed",
+            "authenticator_enrolled",
+            "authenticator_required",
+            "authenticator_failed",
+            "authenticator_rate_limited",
             "verified",
             "trusted_login",
             "device_revoked"

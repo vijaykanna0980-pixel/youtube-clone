@@ -15,6 +15,11 @@ const loginChallengeSchema = new mongoose.Schema({
         ref: "LoginEvent",
         required: true
     },
+    method: {
+        type: String,
+        enum: ["email", "authenticator"],
+        default: "email"
+    },
     otpHash: {
         type: String,
         required: true

@@ -19,6 +19,15 @@ const {
     getEmailDeliveryErrorMessage,
     sendOtpEmail
 } = require("../controllers/loginSecurityController");
+const {
+    createRecoveryCodes,
+    decryptTotpSecret,
+    encryptTotpSecret,
+    generateTotpCode,
+    generateTotpSecret,
+    hashRecoveryCode,
+    verifyTotpCode
+} = require("../services/totp");
 
 const originalResendApiKey = process.env.RESEND_API_KEY;
 delete process.env.RESEND_API_KEY;
@@ -82,6 +91,33 @@ const hash = hashOtp("123456", salt);
 assert.equal(verifyOtpHash("123456", salt, hash), true);
 assert.equal(verifyOtpHash("654321", salt, hash), false);
 assert.notEqual(hashSecret("device-token"), "device-token");
+
+const originalTotpEncryptionKey = process.env.TOTP_ENCRYPTION_KEY;
+delete process.env.TOTP_ENCRYPTION_KEY;
+assert.throws(
+    () => encryptTotpSecret("test-secret"),
+    { code: "TOTP_ENCRYPTION_KEY_MISSING" }
+);
+process.env.TOTP_ENCRYPTION_KEY = "login-security-test-key";
+const totpSecret = generateTotpSecret();
+assert.match(totpSecret, /^[A-Z2-7]{32}$/);
+const totpNow = new Date("2026-12-17T12:00:00.000Z");
+const totpCounter = Math.floor(totpNow.getTime() / 30_000);
+const totpCode = generateTotpCode(totpSecret, totpCounter);
+assert.equal(generateTotpCode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1), "287082");
+assert.equal(verifyTotpCode(totpSecret, totpCode, totpNow), totpCounter);
+assert.equal(verifyTotpCode(totpSecret, totpCode, totpNow, totpCounter), null);
+assert.equal(verifyTotpCode(totpSecret, "invalid", totpNow), null);
+const encryptedTotpSecret = encryptTotpSecret(totpSecret);
+assert.notEqual(encryptedTotpSecret, totpSecret);
+assert.equal(decryptTotpSecret(encryptedTotpSecret), totpSecret);
+const recoveryCodes = createRecoveryCodes();
+assert.equal(recoveryCodes.length, 10);
+assert.equal(new Set(recoveryCodes).size, recoveryCodes.length);
+assert.match(recoveryCodes[0], /^[A-F0-9]{6}(-[A-F0-9]{6}){2}$/);
+assert.equal(hashRecoveryCode(recoveryCodes[0]), hashRecoveryCode(recoveryCodes[0].toLowerCase()));
+if (originalTotpEncryptionKey === undefined) delete process.env.TOTP_ENCRYPTION_KEY;
+else process.env.TOTP_ENCRYPTION_KEY = originalTotpEncryptionKey;
 
 assert.equal(
     getCookieValue(
@@ -182,9 +218,10 @@ try {
     const fixedNow = new Date("2026-12-17T12:00:00.000Z");
     assert.equal(await countRecentLoginCodes("test-user", fixedNow), 2);
     assert.equal(loginEventQuery.firebaseUid, "test-user");
-    assert.equal(loginEventQuery.status, "otp_required");
+    assert.deepEqual(loginEventQuery.status.$in, ["otp_required", "authenticator_required"]);
     assert.deepEqual(loginEventQuery.createdAt.$gte, new Date("2026-12-17T11:00:00.000Z"));
     assert(LoginEvent.schema.path("status").enumValues.includes("otp_delivery_pending"));
+    assert(LoginEvent.schema.path("status").enumValues.includes("authenticator_enrolled"));
 } finally {
     LoginEvent.countDocuments = originalCountDocuments;
 }

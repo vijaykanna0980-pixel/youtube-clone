@@ -13,6 +13,9 @@ const {
 const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
 const {
     getSecurityHistory,
+    beginAuthenticatorSetup,
+    confirmAuthenticatorEnrollment,
+    enableAuthenticator,
     recordFailedPasswordLogin,
     resendLoginOtp,
     revokeTrustedDevice,
@@ -24,6 +27,9 @@ const {
 router.post("/security/attempt", recordFailedPasswordLogin);
 router.post("/profile", verifyToken, createUser);
 router.post("/security/login", verifyToken, startLogin);
+router.post("/security/authenticator/setup", verifyToken, beginAuthenticatorSetup);
+router.post("/security/authenticator/enable", verifyToken, enableAuthenticator);
+router.post("/security/authenticator/confirm", verifyToken, confirmAuthenticatorEnrollment);
 router.post("/security/verify", verifyToken, verifyLoginOtp);
 router.post("/security/resend", verifyToken, resendLoginOtp);
 router.get("/security/history", verifyToken, requireTrustedDevice, getSecurityHistory);

@@ -91,6 +91,30 @@ const userSchema = new mongoose.Schema({
         type: [trustedDeviceSchema],
         default: []
     },
+    totpSecret: {
+        type: String,
+        default: "",
+        select: false
+    },
+    totpEnabledAt: {
+        type: Date,
+        default: null
+    },
+    totpSetupPendingUntil: {
+        type: Date,
+        default: null,
+        select: false
+    },
+    totpLastCounter: {
+        type: Number,
+        default: -1,
+        select: false
+    },
+    totpRecoveryCodeHashes: {
+        type: [String],
+        default: [],
+        select: false
+    },
     role: {
         type: String,
         enum: ["user", "admin"],

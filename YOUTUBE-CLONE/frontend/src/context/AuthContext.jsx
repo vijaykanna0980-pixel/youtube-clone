@@ -31,6 +31,8 @@ export function AuthProvider({ children }) {
     const [loading, setLoading] = useState(true);
     const [sessionStatus, setSessionStatus] = useState("checking");
     const [pendingLogin, setPendingLogin] = useState(null);
+    const [authenticatorSetup, setAuthenticatorSetup] = useState(null);
+    const [recoveryCodes, setRecoveryCodes] = useState([]);
     const [securityError, setSecurityError] = useState("");
     const [authError, setAuthError] = useState(authConfigurationError);
     const [theme, setTheme] = useState("dark");
@@ -94,6 +96,16 @@ export function AuthProvider({ children }) {
             const data = await response.json();
             if (!response.ok) throw new Error(data.message || "Unable to verify this login");
 
+            if (data.authenticatorSetupRequired) {
+                setUser(null);
+                setPendingLogin(null);
+                setAuthenticatorSetup(null);
+                setRecoveryCodes([]);
+                setSessionStatus("authenticator_setup_required");
+                sessionResultRef.current = { uid: firebaseUser.uid, result: data };
+                return data;
+            }
+
             if (data.verificationRequired) {
                 setUser(null);
                 setPendingLogin(data);
@@ -117,6 +129,8 @@ export function AuthProvider({ children }) {
         } catch (error) {
             setUser(null);
             setPendingLogin(null);
+            setAuthenticatorSetup(null);
+            setRecoveryCodes([]);
             setSessionStatus("error");
             setSecurityError(error.message);
             sessionResultRef.current = null;
@@ -143,6 +157,8 @@ export function AuthProvider({ children }) {
                     sessionResultRef.current = null;
                     setUser(null);
                     setPendingLogin(null);
+                    setAuthenticatorSetup(null);
+                    setRecoveryCodes([]);
                     setSecurityError("");
                     setSessionStatus("signed_out");
                     setLoading(false);
@@ -235,6 +251,59 @@ export function AuthProvider({ children }) {
         return data;
     };
 
+    const beginAuthenticatorSetup = async () => {
+        if (!firebaseUserRef.current) throw new Error("Sign in again to set up an authenticator");
+        const token = await firebaseUserRef.current.getIdToken();
+        const response = await apiFetch(`${API}/security/authenticator/setup`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to start authenticator setup");
+        setAuthenticatorSetup(data);
+        return data;
+    };
+
+    const enableAuthenticator = async (secret, code) => {
+        if (!firebaseUserRef.current) throw new Error("Sign in again to set up an authenticator");
+        const token = await firebaseUserRef.current.getIdToken();
+        const response = await apiFetch(`${API}/security/authenticator/enable`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ secret, code })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to enable authenticator");
+        setAuthenticatorSetup(null);
+        setRecoveryCodes(data.recoveryCodes || []);
+        setSessionStatus("recovery_codes");
+        return data;
+    };
+
+    const confirmAuthenticatorEnrollment = async () => {
+        if (!firebaseUserRef.current) throw new Error("Sign in again to finish authenticator setup");
+        const token = await firebaseUserRef.current.getIdToken();
+        const response = await apiFetch(`${API}/security/authenticator/confirm`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to finish authenticator setup");
+
+        setAuthenticatorSetup(null);
+        setRecoveryCodes([]);
+        setPendingLogin(null);
+        setUser(firebaseUserRef.current);
+        setSessionStatus("verified");
+        applyTheme(data.themePreference);
+        setThemeSource(data.themePreferenceSource || "automatic");
+        sessionResultRef.current = { uid: firebaseUserRef.current.uid, result: data };
+        return data;
+    };
+
     const resendLoginOtp = async () => {
         if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
             throw new Error("Sign in again to request a verification code.");
@@ -286,6 +355,8 @@ export function AuthProvider({ children }) {
         firebaseUserRef.current = null;
         setUser(null);
         setPendingLogin(null);
+        setAuthenticatorSetup(null);
+        setRecoveryCodes([]);
         setSecurityError("");
         setSessionStatus("signed_out");
     };
@@ -297,6 +368,8 @@ export function AuthProvider({ children }) {
                 loading,
                 sessionStatus,
                 pendingLogin,
+                authenticatorSetup,
+                recoveryCodes,
                 securityError,
                 authError,
                 theme,
@@ -306,6 +379,9 @@ export function AuthProvider({ children }) {
                 logout,
                 verifyLoginOtp,
                 resendLoginOtp,
+                beginAuthenticatorSetup,
+                enableAuthenticator,
+                confirmAuthenticatorEnrollment,
                 retryLoginVerification,
                 saveThemePreference
             }}

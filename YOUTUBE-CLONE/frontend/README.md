@@ -157,8 +157,6 @@ downgrade without altering user history.
 
 Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`, and
 optionally `SUPPORT_EMAIL` to deliver invoice and payment receipt emails.
-For login verification, configure `RESEND_API_KEY` and `RESEND_FROM` instead;
-login OTPs use Resend's HTTPS API whenever `RESEND_API_KEY` is set.
 Without SMTP configuration, the verified subscription is still activated and
 the dashboard reports that email delivery is not configured. Set a stable,
 private `MEDIA_ACCESS_SECRET` for signed premium playback links when deploying
@@ -170,32 +168,31 @@ The backend runs on Node.js 24, which is required for Firebase Admin and its
 authentication dependencies as well as the offline GeoIP database.
 Successful Firebase sign-ins are checked by the backend. A browser/device,
 public IP address, or approximate GeoIP location that is not already trusted
-requires a six-digit code sent to the account's registered email before the
-frontend or protected API routes are available. Login challenges expire after
-10 minutes and allow five attempts; successful verification trusts that
-browser for 30 days by default. For Render, configure `RESEND_API_KEY` and
-`RESEND_FROM` using a sender address from a verified Resend domain; this avoids
-outbound SMTP connection restrictions. Resend's `onboarding@resend.dev` sender
-is for testing and can only deliver to the Resend account's own email address.
-Verify a domain before sending login codes to other users. When email delivery
-is unavailable, an untrusted login is blocked rather than silently bypassing
-verification.
-The hourly OTP limit counts only codes whose email delivery succeeded; failed
-email-delivery attempts do not consume the limit. Subscription receipts
-continue to use SMTP.
-For Gmail SMTP use `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail
-address for both `SMTP_USER` and `SMTP_FROM`, and a Google App Password for
-`SMTP_PASS` (not the regular account password). Enable 2-Step Verification
-before creating an App Password in the Google Account security settings. If
-Gmail reports `535 BadCredentials`, replace the app password in `backend/.env`
-and restart the backend. Never commit or share the app password.
-The current account model supports email verification; SMS verification is not
-configured because accounts do not yet store a verified mobile number.
+must pass authenticator verification before protected API routes are available.
+At first password sign-in, users enroll an authenticator before continuing;
+this initial bootstrap does not require email. New or untrusted devices require
+a six-digit TOTP code or one of ten single-use recovery codes. Challenges expire
+after ten minutes, allow five attempts, and successful verification trusts that
+browser for 30 days by default. Recovery codes are displayed once during
+enrollment; authenticator apps can be set up by manually entering the displayed
+secret as a time-based account.
+The TOTP secret is encrypted at rest; configure a stable `TOTP_ENCRYPTION_KEY`
+in the backend environment and preserve it across deployments. Render generates
+this value from the Blueprint.
+Keep recovery codes somewhere safe: there is no self-service reset if both the
+authenticator and all recovery codes are lost.
 
-The security settings page at `/profile/security` shows recent login and OTP
-events, approximate IP-based location, and trusted devices, and lets the user
-revoke devices. Device trust is stored in an HTTP-only cookie and can be
-removed from the account page. Configure `LOGIN_TRUST_DAYS` (1-365) and
+SMTP is still used for subscription receipts. For Gmail SMTP use
+`SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail address for both
+`SMTP_USER` and `SMTP_FROM`, and a Google App Password for `SMTP_PASS` (not the
+regular account password). Enable 2-Step Verification before creating an App
+Password in the Google Account security settings. Never commit or share the
+app password.
+The security settings page at `/profile/security` shows recent login and
+authenticator events, authenticator status, approximate IP-based location, and trusted
+devices, and lets the user revoke devices. Device trust is stored in an
+HTTP-only cookie and can be removed from the account page. Configure
+`LOGIN_TRUST_DAYS` (1-365) and
 `LOGIN_OTP_TTL_MINUTES` (5-30) in `backend/.env` to change the defaults.
 Location lookup uses the backend's offline GeoIP database; no IP lookup is
 sent to an external geolocation service. City/state data may be unavailable

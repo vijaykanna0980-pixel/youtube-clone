@@ -13,6 +13,12 @@ const statusLabels = {
     otp_delivery_failed: "Verification email delivery failed",
     otp_rate_limited: "Login verification rate limit reached",
     otp_failed: "Incorrect verification code",
+    authenticator_setup_required: "Authenticator setup required",
+    authenticator_setup_failed: "Authenticator setup failed",
+    authenticator_enrolled: "Authenticator enrolled",
+    authenticator_required: "New login authenticator check",
+    authenticator_failed: "Incorrect authenticator code",
+    authenticator_rate_limited: "Authenticator verification rate limit reached",
     verified: "New login verified",
     trusted_login: "Trusted device signed in",
     device_revoked: "Trusted device removed"
@@ -42,6 +48,7 @@ function Security() {
     const navigate = useNavigate();
     const [history, setHistory] = useState(null);
     const [devices, setDevices] = useState(null);
+    const [authenticatorEnabled, setAuthenticatorEnabled] = useState(false);
     const loading = history === null || devices === null;
     const [savingTheme, setSavingTheme] = useState(false);
     const [busyDeviceId, setBusyDeviceId] = useState("");
@@ -57,6 +64,7 @@ function Security() {
         if (!response.ok) throw new Error(data.message || "Unable to load account security history");
         setHistory(data.history || []);
         setDevices(data.trustedDevices || []);
+        setAuthenticatorEnabled(Boolean(data.authenticatorEnabled));
     }, [user]);
 
     useEffect(() => {
@@ -165,8 +173,22 @@ function Security() {
             </section>
 
             <section className="security-panel">
+                <h2>Authenticator app</h2>
+                <p>
+                    {loading
+                        ? "Checking authenticator status..."
+                        : authenticatorEnabled
+                            ? "Enabled. New or untrusted devices need an authenticator code or a one-time recovery code."
+                            : "Not enabled. Sign in to enroll an authenticator before continuing."}
+                </p>
+                {authenticatorEnabled && (
+                    <p>Recovery codes work once each. Store them somewhere private and separate from your device.</p>
+                )}
+            </section>
+
+            <section className="security-panel">
                 <h2>Trusted devices</h2>
-                <p>Trust lasts for the configured period. Removing a device requires email verification the next time it signs in.</p>
+                <p>Trust lasts for the configured period. Removing a device requires an authenticator code the next time it signs in.</p>
                 {loading ? <p>Loading trusted devices...</p> : devices.length === 0 ? (
                     <p>No trusted devices yet.</p>
                 ) : (

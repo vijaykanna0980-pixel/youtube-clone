@@ -129,6 +129,45 @@
     color: var(--text);
 }
 
+.authenticator-secret {
+    overflow-wrap: anywhere;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: monospace;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+}
+
+.authenticator-recovery-codes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+    margin: 18px 0;
+    list-style: none;
+}
+
+.authenticator-recovery-codes code {
+    color: var(--text);
+    font-family: monospace;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+.recovery-codes-confirm {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 14px 0;
+    color: var(--text);
+}
+
+.recovery-codes-confirm input {
+    width: auto;
+}
+
 .security-otp-form button {
     margin-top: 5px;
 }

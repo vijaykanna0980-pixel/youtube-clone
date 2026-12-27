@@ -5,6 +5,15 @@ const LoginChallenge = require("../models/LoginChallenge");
 const LoginEvent = require("../models/LoginEvent");
 const User = require("../models/user");
 const {
+    createOtpAuthUrl,
+    createRecoveryCodes,
+    decryptTotpSecret,
+    encryptTotpSecret,
+    generateTotpSecret,
+    hashRecoveryCode,
+    verifyTotpCode
+} = require("../services/totp");
+const {
     DEVICE_COOKIE_NAME,
     MAX_OTP_ATTEMPTS,
     MAX_OTP_RESENDS,
@@ -32,7 +41,7 @@ const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
 const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
     LoginEvent.countDocuments({
         firebaseUid,
-        status: "otp_required",
+        status: { $in: ["otp_required", "authenticator_required"] },
         createdAt: { $gte: new Date(now.getTime() - LOGIN_CODE_WINDOW_MS) }
     });
 
@@ -226,6 +235,15 @@ const startLogin = async (req, res) => {
 
         const now = new Date();
         const metadata = getLoginMetadata(req);
+        if (!user.totpEnabledAt) {
+            await LoginEvent.create({
+                firebaseUid: user.firebaseUid,
+                status: "authenticator_setup_required",
+                ...getEventMetadata(metadata)
+            });
+            return res.json({ authenticatorSetupRequired: true });
+        }
+
         const deviceToken = getCookieValue(req, DEVICE_COOKIE_NAME);
         const deviceTokenHash = deviceToken ? hashSecret(deviceToken) : "";
         const trustedDevice = user.trustedDevices.find(
@@ -254,7 +272,7 @@ const startLogin = async (req, res) => {
         if (recentChallenges >= MAX_LOGIN_CODES_PER_HOUR) {
             await LoginEvent.create({
                 firebaseUid: user.firebaseUid,
-                status: "otp_rate_limited",
+                status: "authenticator_rate_limited",
                 failureReason: "Login verification request limit reached",
                 ...getEventMetadata(metadata)
             });
@@ -266,59 +284,151 @@ const startLogin = async (req, res) => {
         await LoginChallenge.deleteMany({ firebaseUid: user.firebaseUid, usedAt: null });
         const loginEvent = await LoginEvent.create({
             firebaseUid: user.firebaseUid,
-            status: "otp_delivery_pending",
+            status: "authenticator_required",
             ...getEventMetadata(metadata)
         });
-        const otp = createOtp();
         const otpSalt = crypto.randomBytes(16).toString("hex");
         const expiryMinutes = getOtpExpiryMinutes();
         const challenge = await LoginChallenge.create({
             firebaseUid: user.firebaseUid,
             email: user.email,
             loginEventId: loginEvent._id,
-            otpHash: hashOtp(otp, otpSalt),
+            method: "authenticator",
+            otpHash: hashOtp(crypto.randomBytes(32).toString("hex"), otpSalt),
             otpSalt,
             expiresAt: new Date(now.getTime() + expiryMinutes * 60 * 1000),
             lastSentAt: now
         });
 
-        try {
-            await sendOtpEmail(user, otp, expiryMinutes);
-            await LoginEvent.updateOne(
-                { _id: loginEvent._id, status: "otp_delivery_pending" },
-                { $set: { status: "otp_required" } }
-            );
-        } catch (error) {
-            await Promise.all([
-                challenge.deleteOne(),
-                LoginEvent.updateOne(
-                    { _id: loginEvent._id },
-                    {
-                        $set: {
-                            status: "otp_delivery_failed",
-                            failureReason: error.code === "LOGIN_EMAIL_NOT_CONFIGURED"
-                                ? "Email delivery is not configured"
-                                : "Email delivery failed"
-                        }
-                    }
-                )
-            ]);
-            console.error("Unable to deliver login verification email:", error);
-            return res.status(503).json({
-                code: error.code || "LOGIN_EMAIL_DELIVERY_FAILED",
-                message: getEmailDeliveryErrorMessage(error)
-            });
-        }
-
         return res.status(202).json({
             verificationRequired: true,
+            verificationMethod: "authenticator",
             challengeId: challenge._id,
-            maskedEmail: maskEmail(user.email),
             expiresAt: challenge.expiresAt
         });
     } catch (error) {
         console.error("Unable to start login verification:", error);
         return res.status(500).json({ message: "Unable to verify this login" });
+    }
+};
+
+const beginAuthenticatorSetup = async (req, res) => {
+    try {
+        const user = await User.findOne({ firebaseUid: req.user.uid });
+        if (!user) return res.status(404).json({ message: "User profile not found" });
+        if (user.totpEnabledAt) {
+            return res.status(409).json({ message: "An authenticator is already configured" });
+        }
+
+        const secret = generateTotpSecret();
+        return res.json({
+            email: user.email,
+            secret,
+            otpauthUrl: createOtpAuthUrl(user.email, secret)
+        });
+    } catch (error) {
+        console.error("Unable to start authenticator setup:", error);
+        return res.status(500).json({ message: "Unable to start authenticator setup" });
+    }
+};
+
+const enableAuthenticator = async (req, res) => {
+    const secret = String(req.body?.secret || "").trim().toUpperCase();
+    const code = String(req.body?.code || "").trim();
+    if (!/^[A-Z2-7]{32}$/.test(secret) || !/^\d{6}$/.test(code)) {
+        return res.status(400).json({ message: "Enter a valid authenticator secret and six-digit code" });
+    }
+
+    try {
+        const now = new Date();
+        const recentFailures = await LoginEvent.countDocuments({
+            firebaseUid: req.user.uid,
+            status: "authenticator_setup_failed",
+            createdAt: { $gte: new Date(now.getTime() - 15 * 60 * 1000) }
+        });
+        if (recentFailures >= 5) {
+            return res.status(429).json({ message: "Too many setup attempts. Wait before trying again." });
+        }
+
+        const counter = verifyTotpCode(secret, code, now);
+        if (counter === null) {
+            await LoginEvent.create({
+                firebaseUid: req.user.uid,
+                status: "authenticator_setup_failed",
+                failureReason: "Incorrect authenticator setup code",
+                ...getEventMetadata(getLoginMetadata(req))
+            });
+            return res.status(400).json({ message: "Incorrect code. Check your authenticator app and try again." });
+        }
+
+        const recoveryCodes = createRecoveryCodes();
+        const user = await User.findOneAndUpdate(
+            { firebaseUid: req.user.uid, totpEnabledAt: null },
+            {
+                $set: {
+                    totpSecret: encryptTotpSecret(secret),
+                    totpEnabledAt: now,
+                    totpSetupPendingUntil: new Date(now.getTime() + 10 * 60 * 1000),
+                    totpLastCounter: counter,
+                    totpRecoveryCodeHashes: recoveryCodes.map(hashRecoveryCode)
+                }
+            },
+            { returnDocument: "after" }
+        );
+        if (!user) {
+            return res.status(409).json({ message: "An authenticator is already configured" });
+        }
+
+        await LoginEvent.create({
+            firebaseUid: user.firebaseUid,
+            status: "authenticator_enrolled",
+            ...getEventMetadata(getLoginMetadata(req))
+        });
+        return res.json({ enabled: true, recoveryCodes });
+    } catch (error) {
+        if (error.code === "TOTP_ENCRYPTION_KEY_MISSING") {
+            return res.status(503).json({
+                message: "Authenticator setup is unavailable. Configure TOTP_ENCRYPTION_KEY in the backend environment."
+            });
+        }
+        console.error("Unable to enable authenticator:", error);
+        return res.status(500).json({ message: "Unable to enable authenticator" });
+    }
+};
+
+const confirmAuthenticatorEnrollment = async (req, res) => {
+    try {
+        const now = new Date();
+        const user = await User.findOneAndUpdate(
+            {
+                firebaseUid: req.user.uid,
+                totpEnabledAt: { $ne: null },
+                totpSetupPendingUntil: { $gt: now }
+            },
+            { $set: { totpSetupPendingUntil: null } },
+            { returnDocument: "after" }
+        ).select("+trustedDevices.tokenHash");
+        if (!user) {
+            return res.status(409).json({ message: "Authenticator setup expired. Sign in again to verify it." });
+        }
+
+        const metadata = getLoginMetadata(req);
+        const previousToken = getCookieValue(req, DEVICE_COOKIE_NAME);
+        const themePreference = applyAutomaticTheme(user, now);
+        await setTrustedDevice(res, user, metadata, previousToken, now);
+        await LoginEvent.create({
+            firebaseUid: user.firebaseUid,
+            status: "verified",
+            ...getEventMetadata(metadata)
+        });
+        return res.json({
+            verified: true,
+            themePreference,
+            themePreferenceSource: user.themePreferenceSource
+        });
+    } catch (error) {
+        console.error("Unable to confirm authenticator enrollment:", error);
+        return res.status(500).json({ message: "Unable to finish authenticator setup" });
     }
 };
 
@@ -347,9 +457,45 @@ const verifyLoginOtp = async (req, res) => {
             });
         }
 
-        const submittedCode = String(code || "");
-        const codeIsValid = /^\d{6}$/.test(submittedCode) &&
-            verifyOtpHash(submittedCode, challenge.otpSalt, challenge.otpHash);
+        const submittedCode = String(code || "").trim();
+        let codeIsValid = false;
+        if (challenge.method === "authenticator") {
+            const userWithAuthenticator = await User.findOne({ firebaseUid: req.user.uid })
+                .select("+totpSecret +totpLastCounter +totpRecoveryCodeHashes");
+            if (userWithAuthenticator?.totpEnabledAt && userWithAuthenticator.totpSecret) {
+                const counter = verifyTotpCode(
+                    decryptTotpSecret(userWithAuthenticator.totpSecret),
+                    submittedCode,
+                    now,
+                    userWithAuthenticator.totpLastCounter
+                );
+                if (counter !== null) {
+                    const updatedUser = await User.findOneAndUpdate(
+                        {
+                            firebaseUid: req.user.uid,
+                            totpLastCounter: { $lt: counter }
+                        },
+                        { $set: { totpLastCounter: counter } },
+                        { returnDocument: "after" }
+                    );
+                    codeIsValid = Boolean(updatedUser);
+                } else if (/^[A-Fa-f0-9]{18}$/.test(submittedCode.replace(/[\s-]/g, ""))) {
+                    const recoveryCodeHash = hashRecoveryCode(submittedCode);
+                    const updatedUser = await User.findOneAndUpdate(
+                        {
+                            firebaseUid: req.user.uid,
+                            totpRecoveryCodeHashes: recoveryCodeHash
+                        },
+                        { $pull: { totpRecoveryCodeHashes: recoveryCodeHash } },
+                        { returnDocument: "after" }
+                    );
+                    codeIsValid = Boolean(updatedUser);
+                }
+            }
+        } else {
+            codeIsValid = /^\d{6}$/.test(submittedCode) &&
+                verifyOtpHash(submittedCode, challenge.otpSalt, challenge.otpHash);
+        }
         if (!codeIsValid) {
             if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
                 challenge.usedAt = now;
@@ -357,7 +503,7 @@ const verifyLoginOtp = async (req, res) => {
             }
             await LoginEvent.create({
                 firebaseUid: req.user.uid,
-                status: "otp_failed",
+                status: challenge.method === "authenticator" ? "authenticator_failed" : "otp_failed",
                 relatedEventId: challenge.loginEventId,
                 failureReason: "Incorrect verification code",
                 ...getEventMetadata(getLoginMetadata(req))
@@ -372,11 +518,12 @@ const verifyLoginOtp = async (req, res) => {
         challenge.usedAt = now;
         await challenge.save();
         const user = await User.findOne({ firebaseUid: req.user.uid })
-            .select("+trustedDevices.tokenHash");
+            .select("+trustedDevices.tokenHash +totpSetupPendingUntil");
         if (!user) return res.status(404).json({ message: "User profile not found" });
 
         const metadata = getLoginMetadata(req);
         const previousToken = getCookieValue(req, DEVICE_COOKIE_NAME);
+        user.totpSetupPendingUntil = null;
         const themePreference = applyAutomaticTheme(user, now);
         await setTrustedDevice(res, user, metadata, previousToken, now);
         await LoginEvent.create({
@@ -412,6 +559,9 @@ const resendLoginOtp = async (req, res) => {
         });
         if (!challenge) {
             return res.status(400).json({ message: "This verification request expired. Sign in again." });
+        }
+        if (challenge.method !== "email") {
+            return res.status(400).json({ message: "Authenticator codes cannot be resent." });
         }
         if (challenge.resendCount >= MAX_OTP_RESENDS) {
             return res.status(429).json({ message: "No more codes can be sent for this login. Sign in again." });
@@ -519,6 +669,7 @@ const getSecurityHistory = async (req, res) => {
         if (!user) return res.status(404).json({ message: "User profile not found" });
 
         return res.json({
+            authenticatorEnabled: Boolean(user.totpEnabledAt),
             trustedDevices: user.trustedDevices
                 .filter((device) => device.expiresAt > new Date())
                 .map((device) => ({
@@ -610,6 +761,9 @@ const revokeTrustedDevice = async (req, res) => {
 
 module.exports = {
     countRecentLoginCodes,
+    beginAuthenticatorSetup,
+    confirmAuthenticatorEnrollment,
+    enableAuthenticator,
     getEmailDeliveryErrorMessage,
     getSecurityHistory,
     recordFailedPasswordLogin,
