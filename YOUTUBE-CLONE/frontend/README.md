@@ -8,8 +8,9 @@ settings, set **Pages → Build and deployment → Source** to **GitHub Actions*
 
 The published site is a static frontend preview only. GitHub Pages does not run
 the Node backend, so API-dependent features require a separately hosted backend.
-Set the repository Actions variable `VITE_API_ORIGIN` to that backend's HTTPS
-origin when one is available. Firebase web configuration can be supplied as
+The GitHub Actions workflow builds the frontend with
+`VITE_API_ORIGIN=https://youtube-clone-3-dnhm.onrender.com`. Firebase web
+configuration can be supplied as
 Actions variables named `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`,
 `VITE_FIREBASE_PROJECT_ID`, and `VITE_FIREBASE_APP_ID`; these four values are
 required for Authentication. `VITE_FIREBASE_STORAGE_BUCKET` and
@@ -20,17 +21,18 @@ web settings, the app still loads, but sign-in and registration are unavailable.
 
 Import the repository into Vercel and set the project Root Directory to
 `YOUTUBE-CLONE/frontend`. Vercel detects the Vite app, and
-`vercel.json` supports client-side routes. Set `VITE_API_ORIGIN` to the public
-backend URL (without `/api`) and add the required `VITE_FIREBASE_*` web settings
-in Vercel project environment variables before deploying. This deploys only
-the frontend; backend features require a separately hosted API.
+`vercel.json` supports client-side routes. Set `VITE_API_ORIGIN` to
+`https://youtube-clone-3-dnhm.onrender.com` and add the required `VITE_FIREBASE_*`
+web settings in Vercel project environment variables before deploying. This
+deploys only the frontend; backend features require a separately hosted API.
 
 ## Render frontend
 
 The root `render.yaml` defines the frontend as a Render Static Site with a
-React Router fallback rewrite. Create or sync a Render Blueprint from the
-repository to apply this configuration. Set the prompted `VITE_API_ORIGIN` to
-the public backend URL (without `/api`) and provide the Firebase web settings.
+React Router fallback rewrite and sets `VITE_API_ORIGIN` to
+`https://youtube-clone-3-dnhm.onrender.com`. Create or sync a Render Blueprint
+from the repository to apply this configuration and provide the Firebase web
+settings.
 The frontend is a static build and must not run `npm start` as a Web Service.
 
 ## Backend on Vercel
@@ -256,8 +258,9 @@ record; the toggle is unavailable for videos without annotation data.
 Signed-in users can create or join calls at `/call`. Room signaling uses an
 authenticated WebSocket endpoint (`/ws/calls`); `FRONTEND_ORIGIN` must exactly
 match the frontend origin. Set `CALL_MAX_PARTICIPANTS` to a value from 2 to 16
-(default 8). For a non-local backend, set frontend `VITE_API_ORIGIN` to its
-HTTP(S) origin; the meeting client selects `ws:` or `wss:` accordingly. Set
+(default 8). The deployed frontend uses
+`https://youtube-clone-3-dnhm.onrender.com` as `VITE_API_ORIGIN`; the meeting
+client selects `ws:` or `wss:` accordingly. Set
 Calls include multiple public STUN servers by default. Some networks require a
 TURN relay; set `VITE_RTC_ICE_SERVERS` to a JSON array of WebRTC ICE server
 objects to use your own STUN/TURN service, for example
@@ -279,9 +282,10 @@ limited to 32 KB and safe image, PDF, or plain-text types. Room state is held
 in memory and ends when all participants leave or the backend restarts.
 
 For phone testing, the frontend and backend must be reachable from the phone.
-Set `VITE_API_ORIGIN` to the backend's reachable origin and set `FRONTEND_ORIGIN`
-in `backend/.env` to the exact frontend origin. `getUserMedia` requires a secure
-context, so access the frontend over HTTPS/WSS; a LAN `http://<computer-ip>`
+Set `VITE_API_ORIGIN` to `https://youtube-clone-3-dnhm.onrender.com` and set
+`FRONTEND_ORIGIN` in `backend/.env` to the exact frontend origin. `getUserMedia`
+requires a secure context, so access the frontend over HTTPS/WSS; a LAN
+`http://<computer-ip>`
 address will not grant camera or microphone access in mobile browsers. Configure
 TURN servers for mobile networks or Wi-Fi that block direct peer connectivity.
 For larger or stricter deployments, use an SFU with application-level

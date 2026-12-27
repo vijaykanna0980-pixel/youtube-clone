@@ -27,7 +27,7 @@ services:
         destination: /index.html
     envVars:
       - key: VITE_API_ORIGIN
-        sync: false
+        value: https://youtube-clone-3-dnhm.onrender.com
       - key: VITE_FIREBASE_API_KEY
         sync: false
       - key: VITE_FIREBASE_AUTH_DOMAIN
