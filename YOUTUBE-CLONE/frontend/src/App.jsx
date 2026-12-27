@@ -99,8 +99,6 @@ function AppLayout() {
     if (
         pendingLogin ||
         sessionStatus === "verification_required" ||
-        sessionStatus === "authenticator_setup_required" ||
-        sessionStatus === "recovery_codes" ||
         sessionStatus === "error"
     ) {
         return (

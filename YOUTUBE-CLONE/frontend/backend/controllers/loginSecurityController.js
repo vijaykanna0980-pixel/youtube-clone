@@ -105,6 +105,11 @@ const getMailer = () => {
     };
 };
 
+const hasSmtpConfiguration = () => {
+    const { SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
+    return Boolean(SMTP_HOST && SMTP_USER && SMTP_PASS && SMTP_FROM);
+};
+
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
     "<": "&lt;",
@@ -120,8 +125,13 @@ const sendOtpEmail = async (user, otp, expiryMinutes) => {
             <p>Your PlayTime login verification code is:</p>
             <p style="font-size:24px;font-weight:bold;letter-spacing:5px">${otp}</p>
             <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`;
-    const resendApiKey = process.env.RESEND_API_KEY?.trim();
+    if (hasSmtpConfiguration()) {
+        const { from, transporter } = getMailer();
+        await transporter.sendMail({ from, to: user.email, subject, text, html });
+        return;
+    }
 
+    const resendApiKey = process.env.RESEND_API_KEY?.trim();
     if (resendApiKey) {
         const from = process.env.RESEND_FROM?.trim();
         if (!from) {
@@ -235,15 +245,6 @@ const startLogin = async (req, res) => {
 
         const now = new Date();
         const metadata = getLoginMetadata(req);
-        if (!user.totpEnabledAt) {
-            await LoginEvent.create({
-                firebaseUid: user.firebaseUid,
-                status: "authenticator_setup_required",
-                ...getEventMetadata(metadata)
-            });
-            return res.json({ authenticatorSetupRequired: true });
-        }
-
         const deviceToken = getCookieValue(req, DEVICE_COOKIE_NAME);
         const deviceTokenHash = deviceToken ? hashSecret(deviceToken) : "";
         const trustedDevice = user.trustedDevices.find(
@@ -272,7 +273,7 @@ const startLogin = async (req, res) => {
         if (recentChallenges >= MAX_LOGIN_CODES_PER_HOUR) {
             await LoginEvent.create({
                 firebaseUid: user.firebaseUid,
-                status: "authenticator_rate_limited",
+                status: "otp_rate_limited",
                 failureReason: "Login verification request limit reached",
                 ...getEventMetadata(metadata)
             });
@@ -284,26 +285,54 @@ const startLogin = async (req, res) => {
         await LoginChallenge.deleteMany({ firebaseUid: user.firebaseUid, usedAt: null });
         const loginEvent = await LoginEvent.create({
             firebaseUid: user.firebaseUid,
-            status: "authenticator_required",
+            status: "otp_delivery_pending",
             ...getEventMetadata(metadata)
         });
+        const otp = createOtp();
         const otpSalt = crypto.randomBytes(16).toString("hex");
         const expiryMinutes = getOtpExpiryMinutes();
         const challenge = await LoginChallenge.create({
             firebaseUid: user.firebaseUid,
             email: user.email,
             loginEventId: loginEvent._id,
-            method: "authenticator",
-            otpHash: hashOtp(crypto.randomBytes(32).toString("hex"), otpSalt),
+            method: "email",
+            otpHash: hashOtp(otp, otpSalt),
             otpSalt,
             expiresAt: new Date(now.getTime() + expiryMinutes * 60 * 1000),
             lastSentAt: now
         });
 
+        try {
+            await sendOtpEmail(user, otp, expiryMinutes);
+            await LoginEvent.updateOne(
+                { _id: loginEvent._id, status: "otp_delivery_pending" },
+                { $set: { status: "otp_required" } }
+            );
+        } catch (error) {
+            await Promise.all([
+                challenge.deleteOne(),
+                LoginEvent.updateOne(
+                    { _id: loginEvent._id },
+                    {
+                        $set: {
+                            status: "otp_delivery_failed",
+                            failureReason: "Email delivery failed"
+                        }
+                    }
+                )
+            ]);
+            console.error("Unable to deliver login verification email:", error);
+            return res.status(503).json({
+                code: error.code || "LOGIN_EMAIL_DELIVERY_FAILED",
+                message: getEmailDeliveryErrorMessage(error)
+            });
+        }
+
         return res.status(202).json({
             verificationRequired: true,
-            verificationMethod: "authenticator",
+            verificationMethod: "email",
             challengeId: challenge._id,
+            maskedEmail: maskEmail(user.email),
             expiresAt: challenge.expiresAt
         });
     } catch (error) {
@@ -669,7 +698,6 @@ const getSecurityHistory = async (req, res) => {
         if (!user) return res.status(404).json({ message: "User profile not found" });
 
         return res.json({
-            authenticatorEnabled: Boolean(user.totpEnabledAt),
             trustedDevices: user.trustedDevices
                 .filter((device) => device.expiresAt > new Date())
                 .map((device) => ({

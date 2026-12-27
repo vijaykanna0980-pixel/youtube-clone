@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const nodemailer = require("nodemailer");
 const {
     DEVICE_COOKIE_NAME,
     applyAutomaticTheme,
@@ -13,11 +14,13 @@ const {
 } = require("../services/loginSecurity");
 const User = require("../models/user");
 const LoginEvent = require("../models/LoginEvent");
+const LoginChallenge = require("../models/LoginChallenge");
 const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
 const {
     countRecentLoginCodes,
     getEmailDeliveryErrorMessage,
-    sendOtpEmail
+    sendOtpEmail,
+    startLogin
 } = require("../controllers/loginSecurityController");
 const {
     createRecoveryCodes,
@@ -170,7 +173,13 @@ const runMiddlewareTests = async () => {
 const originalFetch = global.fetch;
 const originalResendFrom = process.env.RESEND_FROM;
 const originalApiKey = process.env.RESEND_API_KEY;
+const smtpEnvironment = Object.fromEntries(
+    ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"]
+        .map((key) => [key, process.env[key]])
+);
+const originalCreateTransport = nodemailer.createTransport;
 let resendRequest;
+let smtpMessage;
 process.env.RESEND_API_KEY = "test-api-key";
 process.env.RESEND_FROM = "PlayTime <login@example.com>";
 global.fetch = async (url, options) => {
@@ -178,6 +187,21 @@ global.fetch = async (url, options) => {
     return { ok: true, status: 200 };
 };
 try {
+    process.env.SMTP_HOST = "smtp.gmail.com";
+    process.env.SMTP_PORT = "587";
+    process.env.SMTP_USER = "sender@gmail.com";
+    process.env.SMTP_PASS = "test-app-password";
+    process.env.SMTP_FROM = "sender@gmail.com";
+    nodemailer.createTransport = () => ({
+        sendMail: async (message) => { smtpMessage = message; }
+    });
+    await sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10);
+    assert.equal(smtpMessage.to, "user@example.com");
+    assert.match(smtpMessage.text, /123456/);
+    assert.equal(resendRequest, undefined);
+
+    for (const key of Object.keys(smtpEnvironment)) delete process.env[key];
+    nodemailer.createTransport = originalCreateTransport;
     await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
     assert.equal(resendRequest.url, "https://api.resend.com/emails");
     assert.equal(resendRequest.options.headers.Authorization, "Bearer test-api-key");
@@ -202,10 +226,107 @@ try {
     );
 } finally {
     global.fetch = originalFetch;
+    nodemailer.createTransport = originalCreateTransport;
+    for (const [key, value] of Object.entries(smtpEnvironment)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
     if (originalResendFrom === undefined) delete process.env.RESEND_FROM;
     else process.env.RESEND_FROM = originalResendFrom;
     if (originalApiKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = originalApiKey;
+}
+
+const originalStartUserFindOne = User.findOne;
+const originalStartCountDocuments = LoginEvent.countDocuments;
+const originalEventCreate = LoginEvent.create;
+const originalEventUpdateOne = LoginEvent.updateOne;
+const originalChallengeDeleteMany = LoginChallenge.deleteMany;
+const originalChallengeCreate = LoginChallenge.create;
+const originalStartCreateTransport = nodemailer.createTransport;
+const startSmtpEnvironment = Object.fromEntries(
+    ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"]
+        .map((key) => [key, process.env[key]])
+);
+const startResendApiKey = process.env.RESEND_API_KEY;
+let sentLoginEmail;
+let createdChallenge;
+let updatedLoginEvent;
+const startUser = {
+    firebaseUid: "email-otp-user",
+    email: "registered@example.com",
+    name: "Test User",
+    trustedDevices: [],
+    totpEnabledAt: null,
+    themePreference: "dark",
+    themePreferenceSource: "automatic"
+};
+User.findOne = () => ({ select: async () => startUser });
+LoginEvent.countDocuments = async () => 0;
+LoginEvent.create = async (event) => ({ ...event, _id: "email-otp-login-event" });
+LoginEvent.updateOne = async (filter, update) => {
+    updatedLoginEvent = { filter, update };
+};
+LoginChallenge.deleteMany = async () => {};
+LoginChallenge.create = async (challenge) => {
+    createdChallenge = challenge;
+    return { ...challenge, deleteOne: async () => {} };
+};
+process.env.SMTP_HOST = "smtp.gmail.com";
+process.env.SMTP_PORT = "587";
+process.env.SMTP_USER = "sender@gmail.com";
+process.env.SMTP_PASS = "test-app-password";
+process.env.SMTP_FROM = "sender@gmail.com";
+process.env.RESEND_API_KEY = "ignored-resend-key";
+nodemailer.createTransport = () => ({
+    sendMail: async (message) => { sentLoginEmail = message; }
+});
+const loginResponse = {
+    statusCode: 200,
+    status(code) {
+        this.statusCode = code;
+        return this;
+    },
+    json(payload) {
+        this.payload = payload;
+        return this;
+    }
+};
+try {
+    await startLogin(
+        {
+            user: { uid: startUser.firebaseUid },
+            ip: "127.0.0.1",
+            headers: { "user-agent": "Mozilla/5.0 Chrome/131.0.0.0" }
+        },
+        loginResponse
+    );
+    assert.equal(loginResponse.statusCode, 202);
+    assert.equal(loginResponse.payload.verificationMethod, "email");
+    assert.equal(loginResponse.payload.maskedEmail, "r*********@example.com");
+    assert.equal(sentLoginEmail.to, startUser.email);
+    const emailedOtp = sentLoginEmail.text.match(/\b\d{6}\b/)?.[0];
+    assert.ok(emailedOtp);
+    assert.equal(createdChallenge.method, "email");
+    assert.equal(
+        verifyOtpHash(emailedOtp, createdChallenge.otpSalt, createdChallenge.otpHash),
+        true
+    );
+    assert.equal(updatedLoginEvent.update.$set.status, "otp_required");
+} finally {
+    User.findOne = originalStartUserFindOne;
+    LoginEvent.countDocuments = originalStartCountDocuments;
+    LoginEvent.create = originalEventCreate;
+    LoginEvent.updateOne = originalEventUpdateOne;
+    LoginChallenge.deleteMany = originalChallengeDeleteMany;
+    LoginChallenge.create = originalChallengeCreate;
+    nodemailer.createTransport = originalStartCreateTransport;
+    for (const [key, value] of Object.entries(startSmtpEnvironment)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
+    if (startResendApiKey === undefined) delete process.env.RESEND_API_KEY;
+    else process.env.RESEND_API_KEY = startResendApiKey;
 }
 
 const originalCountDocuments = LoginEvent.countDocuments;
