@@ -37,20 +37,32 @@ const MAX_FAILED_PASSWORD_REPORTS_PER_WINDOW = 10;
 const FAILED_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_CODES_PER_HOUR = 5;
 const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
+const LOGIN_CODE_EVENT_STATUSES = [
+    "otp_delivery_pending",
+    "otp_required",
+    "otp_delivery_failed",
+    "authenticator_required"
+];
 
 const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
     LoginEvent.countDocuments({
         firebaseUid,
-        status: {
-            $in: [
-                "otp_delivery_pending",
-                "otp_required",
-                "otp_delivery_failed",
-                "authenticator_required"
-            ]
-        },
+        status: { $in: LOGIN_CODE_EVENT_STATUSES },
         createdAt: { $gte: new Date(now.getTime() - LOGIN_CODE_WINDOW_MS) }
     });
+
+const getLoginCodeRetryAfterSeconds = async (firebaseUid, now = new Date()) => {
+    const oldestRequest = await LoginEvent.findOne({
+        firebaseUid,
+        status: { $in: LOGIN_CODE_EVENT_STATUSES },
+        createdAt: { $gte: new Date(now.getTime() - LOGIN_CODE_WINDOW_MS) }
+    }).sort({ createdAt: 1 }).select("createdAt").lean();
+    if (!oldestRequest) return Math.ceil(LOGIN_CODE_WINDOW_MS / 1000);
+    return Math.max(
+        1,
+        Math.ceil((oldestRequest.createdAt.getTime() + LOGIN_CODE_WINDOW_MS - now.getTime()) / 1000)
+    );
+};
 
 const getEmailDeliveryErrorMessage = (error) => {
     if (error.code === "LOGIN_EMAIL_NOT_CONFIGURED") {
@@ -377,14 +389,34 @@ const startLogin = async (req, res) => {
         const recentChallenges = recentChallengesAtStart ??
             await countRecentLoginCodes(user.firebaseUid, now);
         if (recentChallenges >= MAX_LOGIN_CODES_PER_HOUR) {
+            const activeChallenge = await LoginChallenge.findOne({
+                firebaseUid: user.firebaseUid,
+                method: "email",
+                usedAt: null,
+                expiresAt: { $gt: now }
+            }).sort({ createdAt: -1 });
+            if (activeChallenge) {
+                return res.status(202).json({
+                    verificationRequired: true,
+                    verificationMethod: "email",
+                    challengeId: activeChallenge._id,
+                    maskedEmail: maskEmail(activeChallenge.email),
+                    deliveryStatus: activeChallenge.deliveryStatus || "pending",
+                    deliveryError: activeChallenge.deliveryError || "",
+                    expiresAt: activeChallenge.expiresAt
+                });
+            }
+
             await LoginEvent.create({
                 firebaseUid: user.firebaseUid,
                 status: "otp_rate_limited",
                 failureReason: "Login verification request limit reached",
                 ...getEventMetadata(metadata)
             });
+            const retryAfterSeconds = await getLoginCodeRetryAfterSeconds(user.firebaseUid, now);
             return res.status(429).json({
-                message: "Too many verification requests. Wait before trying again."
+                message: `Too many verification requests. Wait ${Math.ceil(retryAfterSeconds / 60)} minute(s) before trying again.`,
+                retryAfterSeconds
             });
         }
 
@@ -666,12 +698,18 @@ const verifyLoginOtp = async (req, res) => {
         user.totpSetupPendingUntil = null;
         const themePreference = applyAutomaticTheme(user, now);
         await setTrustedDevice(res, user, metadata, previousToken, now);
-        await LoginEvent.create({
-            firebaseUid: user.firebaseUid,
-            status: "verified",
-            relatedEventId: challenge.loginEventId,
-            ...getEventMetadata(metadata)
-        });
+        await Promise.all([
+            LoginEvent.updateOne(
+                { _id: challenge.loginEventId, firebaseUid: user.firebaseUid },
+                { $set: { status: "verified", failureReason: "" } }
+            ),
+            LoginEvent.create({
+                firebaseUid: user.firebaseUid,
+                status: "verified",
+                relatedEventId: challenge.loginEventId,
+                ...getEventMetadata(metadata)
+            })
+        ]);
 
         return res.json({
             verified: true,

@@ -21,7 +21,8 @@ const {
     getEmailDeliveryErrorMessage,
     resendLoginOtp,
     sendOtpEmail,
-    startLogin
+    startLogin,
+    verifyLoginOtp
 } = require("../controllers/loginSecurityController");
 const {
     createRecoveryCodes,
@@ -524,6 +525,141 @@ try {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
     }
+}
+
+const originalVerifyChallengeFindOneAndUpdate = LoginChallenge.findOneAndUpdate;
+const originalVerifyUserFindOne = User.findOne;
+const originalVerifyEventUpdateOne = LoginEvent.updateOne;
+const originalVerifyEventCreate = LoginEvent.create;
+const verifyChallenge = {
+    _id: "507f1f77bcf86cd799439011",
+    firebaseUid: "verified-user",
+    loginEventId: "verified-login-event",
+    method: "email",
+    otpHash: hashOtp("123456", "verify-test-salt"),
+    otpSalt: "verify-test-salt",
+    attempts: 1,
+    save: async () => {}
+};
+let verifiedParentEvent;
+LoginChallenge.findOneAndUpdate = async () => verifyChallenge;
+User.findOne = () => ({
+    select: async () => ({
+        firebaseUid: verifyChallenge.firebaseUid,
+        trustedDevices: [],
+        themePreference: "dark",
+        themePreferenceSource: "automatic",
+        save: async () => {}
+    })
+});
+LoginEvent.updateOne = async (filter, update) => {
+    verifiedParentEvent = { filter, update };
+};
+LoginEvent.create = async () => ({});
+const verifyResponse = {
+    statusCode: 200,
+    headers: {},
+    setHeader(name, value) {
+        this.headers[name] = value;
+    },
+    status(code) {
+        this.statusCode = code;
+        return this;
+    },
+    json(payload) {
+        this.payload = payload;
+        return this;
+    }
+};
+try {
+    await verifyLoginOtp(
+        {
+            user: { uid: verifyChallenge.firebaseUid },
+            body: { challengeId: verifyChallenge._id, code: "123456" },
+            ip: "127.0.0.1",
+            headers: { "user-agent": "Mozilla/5.0 Chrome/131.0.0.0" }
+        },
+        verifyResponse
+    );
+    assert.equal(verifyResponse.statusCode, 200);
+    assert.equal(verifiedParentEvent.filter._id, verifyChallenge.loginEventId);
+    assert.equal(verifiedParentEvent.update.$set.status, "verified");
+} finally {
+    LoginChallenge.findOneAndUpdate = originalVerifyChallengeFindOneAndUpdate;
+    User.findOne = originalVerifyUserFindOne;
+    LoginEvent.updateOne = originalVerifyEventUpdateOne;
+    LoginEvent.create = originalVerifyEventCreate;
+}
+
+const originalRateLimitUserFindOneAndUpdate = User.findOneAndUpdate;
+const originalRateLimitCountDocuments = LoginEvent.countDocuments;
+const originalRateLimitEventCreate = LoginEvent.create;
+const originalRateLimitEventFindOne = LoginEvent.findOne;
+const originalRateLimitChallengeFindOne = LoginChallenge.findOne;
+const originalRateLimitChallengeDeleteMany = LoginChallenge.deleteMany;
+let rateLimitEventCreate;
+let rateLimitChallengeDeleted = false;
+const unexpiredChallenge = {
+    _id: "507f1f77bcf86cd799439011",
+    email: "registered@example.com",
+    deliveryStatus: "sent",
+    expiresAt: new Date(Date.now() + 60_000)
+};
+User.findOneAndUpdate = () => ({ select: async () => startUser });
+LoginEvent.countDocuments = async () => 5;
+LoginEvent.create = async (event) => {
+    rateLimitEventCreate = event;
+    return event;
+};
+LoginChallenge.findOne = () => ({
+    sort: async () => unexpiredChallenge
+});
+LoginChallenge.deleteMany = async () => {
+    rateLimitChallengeDeleted = true;
+};
+const rateLimitedLoginResponse = {
+    statusCode: 200,
+    status(code) {
+        this.statusCode = code;
+        return this;
+    },
+    json(payload) {
+        this.payload = payload;
+        return this;
+    }
+};
+try {
+    await startLogin(startRequest, rateLimitedLoginResponse);
+    assert.equal(rateLimitedLoginResponse.statusCode, 202);
+    assert.equal(rateLimitedLoginResponse.payload.challengeId, unexpiredChallenge._id);
+    assert.equal(rateLimitedLoginResponse.payload.deliveryStatus, "sent");
+    assert.equal(rateLimitEventCreate, undefined);
+    assert.equal(rateLimitChallengeDeleted, false);
+
+    LoginChallenge.findOne = () => ({
+        sort: async () => null
+    });
+    LoginEvent.findOne = () => ({
+        sort() { return this; },
+        select() { return this; },
+        lean: async () => ({ createdAt: new Date(Date.now() - 30 * 60 * 1000) })
+    });
+    const expiredChallengeResponse = {
+        ...rateLimitedLoginResponse,
+        statusCode: 200,
+        payload: undefined
+    };
+    await startLogin(startRequest, expiredChallengeResponse);
+    assert.equal(expiredChallengeResponse.statusCode, 429);
+    assert(expiredChallengeResponse.payload.retryAfterSeconds > 0);
+    assert.match(expiredChallengeResponse.payload.message, /minute/);
+} finally {
+    User.findOneAndUpdate = originalRateLimitUserFindOneAndUpdate;
+    LoginEvent.countDocuments = originalRateLimitCountDocuments;
+    LoginEvent.create = originalRateLimitEventCreate;
+    LoginEvent.findOne = originalRateLimitEventFindOne;
+    LoginChallenge.findOne = originalRateLimitChallengeFindOne;
+    LoginChallenge.deleteMany = originalRateLimitChallengeDeleteMany;
 }
 
 const originalCountDocuments = LoginEvent.countDocuments;
