@@ -176,16 +176,18 @@ attempts, and successful verification trusts that browser for 30 days by default
 Login verification uses SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`,
 and `SMTP_FROM`). If SMTP is not fully configured, the backend can use Resend
 with `RESEND_API_KEY` and `RESEND_FROM`; Resend requires a verified sender
-domain to deliver to arbitrary user addresses. For Gmail SMTP use
+domain to deliver to arbitrary user addresses. Set the SMTP values in the
+backend service's Render environment; the sender address must be authorized by
+the email provider. For Gmail SMTP use
 `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail address for both
 `SMTP_USER` and `SMTP_FROM`, and a Google App Password for `SMTP_PASS` (not the
 regular account password). Enable 2-Step Verification before creating an App
 Password in the Google Account security settings. Never commit or share the
 app password. SMTP is preferred when both SMTP and Resend are configured.
 The security settings page at `/profile/security` shows recent login events,
-approximate IP-based location, and trusted devices, and lets the user revoke devices. Device trust is stored in an
-HTTP-only cookie and can be removed from the account page. Configure
-`LOGIN_TRUST_DAYS` (1-365) and
+approximate IP-based location, and trusted devices, and lets the user revoke
+devices. Device trust is stored in an HTTP-only cookie and can be removed from
+the account page. Configure `LOGIN_TRUST_DAYS` (1-365) and
 `LOGIN_OTP_TTL_MINUTES` (5-30) in `backend/.env` to change the defaults.
 Location lookup uses the backend's offline GeoIP database; no IP lookup is
 sent to an external geolocation service. City/state data may be unavailable
