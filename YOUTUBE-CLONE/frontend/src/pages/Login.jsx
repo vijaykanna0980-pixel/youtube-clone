@@ -125,7 +125,7 @@ function Login() {
         try {
             const result = await retryLoginVerification();
             if (result.verificationRequired) {
-                setMessage(`A verification code was sent to ${result.maskedEmail || "your registered email"}.`);
+                setMessage(`Sending a verification code to ${result.maskedEmail || "your registered email"}...`);
             }
         } catch (error) {
             setMessage(error.message);

@@ -18,7 +18,6 @@ const LoginChallenge = require("../models/LoginChallenge");
 const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
 const {
     countRecentLoginCodes,
-    deliverLoginOtp,
     getEmailDeliveryErrorMessage,
     sendOtpEmail,
     startLogin
@@ -175,8 +174,6 @@ const originalFetch = global.fetch;
 const originalResendFrom = process.env.RESEND_FROM;
 const originalApiKey = process.env.RESEND_API_KEY;
 const mailEnvironmentKeys = [
-    "BREVO_API_KEY",
-    "BREVO_FROM",
     "SMTP_HOST",
     "SMTP_PORT",
     "SMTP_USER",
@@ -188,40 +185,16 @@ const smtpEnvironment = Object.fromEntries(
 );
 const originalCreateTransport = nodemailer.createTransport;
 let resendRequest;
-let brevoRequest;
 let smtpMessage;
 process.env.RESEND_API_KEY = "test-api-key";
 process.env.RESEND_FROM = "PlayTime <login@example.com>";
 const successfulEmailFetch = async (url, options) => {
-    if (url === "https://api.brevo.com/v3/smtp/email") brevoRequest = { url, options };
-    else resendRequest = { url, options };
+    resendRequest = { url, options };
     return { ok: true, status: 200 };
 };
 global.fetch = successfulEmailFetch;
 try {
-    process.env.BREVO_API_KEY = "test-brevo-key";
-    process.env.BREVO_FROM = "PlayTime <verified@example.com>";
-    await sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10);
-    assert.equal(brevoRequest.url, "https://api.brevo.com/v3/smtp/email");
-    assert.equal(brevoRequest.options.headers["api-key"], "test-brevo-key");
-    const brevoPayload = JSON.parse(brevoRequest.options.body);
-    assert.deepEqual(brevoPayload.sender, { name: "PlayTime", email: "verified@example.com" });
-    assert.deepEqual(brevoPayload.to, [{ email: "user@example.com", name: "User" }]);
-    assert.match(brevoPayload.textContent, /123456/);
-    global.fetch = async () => ({ ok: false, status: 401 });
-    await assert.rejects(
-        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "BREVO_AUTH_FAILED" }
-    );
-    assert.match(getEmailDeliveryErrorMessage({ code: "BREVO_AUTH_FAILED" }), /BREVO_API_KEY/);
-    global.fetch = async () => ({ ok: false, status: 400 });
-    await assert.rejects(
-        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "BREVO_SENDER_REJECTED" }
-    );
-    delete process.env.BREVO_API_KEY;
-    global.fetch = successfulEmailFetch;
-
+    delete process.env.RESEND_API_KEY;
     process.env.SMTP_HOST = "smtp.gmail.com";
     process.env.SMTP_PORT = "587";
     process.env.SMTP_USER = "sender@gmail.com";
@@ -237,6 +210,7 @@ try {
 
     for (const key of Object.keys(smtpEnvironment)) delete process.env[key];
     nodemailer.createTransport = originalCreateTransport;
+    process.env.RESEND_API_KEY = "test-api-key";
     await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
     assert.equal(resendRequest.url, "https://api.resend.com/emails");
     assert.equal(resendRequest.options.headers.Authorization, "Bearer test-api-key");
@@ -388,10 +362,11 @@ try {
     assert.equal(createdChallenge.method, "email");
     assert.equal(LoginChallenge.schema.path("deliveryStatus").defaultValue, "pending");
     assert.equal(updatedLoginEvent, undefined);
-    await deliverLoginOtp(createdChallenge, startUser, "123456", 10);
+    await global.queuedLoginDelivery();
     assert.equal(sentLoginEmail.to, startUser.email);
+    const emailedOtp = sentLoginEmail.text.match(/\b\d{6}\b/)?.[0];
     assert.equal(
-        verifyOtpHash("123456", createdChallenge.otpSalt, createdChallenge.otpHash),
+        verifyOtpHash(emailedOtp, createdChallenge.otpSalt, createdChallenge.otpHash),
         true
     );
     assert.equal(updatedChallenge.update.$set.deliveryStatus, "sent");

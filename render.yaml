@@ -13,6 +13,34 @@ services:
         value: https://youtube-clone-11.onrender.com
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
+      - key: NODE_VERSION
+        value: 24.24.0
+      - key: TOTP_ENCRYPTION_KEY
+        generateValue: true
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_FROM
+        sync: false
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: UPI_VPA
+        sync: false
+      - key: UPI_PAYEE_NAME
+        sync: false
+      - key: SUBSCRIPTION_BRONZE_MONTHLY_PRICE_PAISE
+        value: "10000"
+      - key: SUBSCRIPTION_SILVER_MONTHLY_PRICE_PAISE
+        value: "20000"
+      - key: SUBSCRIPTION_GOLD_MONTHLY_PRICE_PAISE
+        value: "30000"
       - key: MEDIA_ACCESS_SECRET
         generateValue: true
   - type: web
@@ -36,3 +64,5 @@ services:
         sync: false
       - key: VITE_FIREBASE_APP_ID
         sync: false
+      - key: NODE_VERSION
+        value: 24.24.0
