@@ -32,11 +32,13 @@ const {
     verifyTotpCode
 } = require("../services/totp");
 
-const originalResendApiKey = process.env.RESEND_API_KEY;
-delete process.env.RESEND_API_KEY;
+const originalBrevoApiKey = process.env.BREVO_API_KEY;
+const originalBrevoFrom = process.env.BREVO_FROM;
+delete process.env.BREVO_API_KEY;
+delete process.env.BREVO_FROM;
 assert.match(
     getEmailDeliveryErrorMessage({ code: "LOGIN_EMAIL_NOT_CONFIGURED" }),
-    /SMTP_HOST/
+    /BREVO_API_KEY.*SMTP_HOST/
 );
 const originalSmtpHost = process.env.SMTP_HOST;
 process.env.SMTP_HOST = "smtp.gmail.com";
@@ -50,8 +52,10 @@ assert.match(
     getEmailDeliveryErrorMessage({ code: "ETIMEDOUT" }),
     /SMTP server/
 );
-if (originalResendApiKey === undefined) delete process.env.RESEND_API_KEY;
-else process.env.RESEND_API_KEY = originalResendApiKey;
+if (originalBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
+else process.env.BREVO_API_KEY = originalBrevoApiKey;
+if (originalBrevoFrom === undefined) delete process.env.BREVO_FROM;
+else process.env.BREVO_FROM = originalBrevoFrom;
 
 const automaticPreference = { themePreference: "dark", themePreferenceSource: "automatic" };
 assert.equal(applyAutomaticTheme(automaticPreference, new Date("2026-12-14T23:30:00.000Z")), "light");
@@ -171,30 +175,29 @@ assert.equal(
 
 const runMiddlewareTests = async () => {
 const originalFetch = global.fetch;
-const originalResendFrom = process.env.RESEND_FROM;
-const originalApiKey = process.env.RESEND_API_KEY;
 const mailEnvironmentKeys = [
+    "BREVO_API_KEY",
+    "BREVO_FROM",
     "SMTP_HOST",
     "SMTP_PORT",
     "SMTP_USER",
     "SMTP_PASS",
     "SMTP_FROM"
 ];
-const smtpEnvironment = Object.fromEntries(
+const mailEnvironment = Object.fromEntries(
     mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 const originalCreateTransport = nodemailer.createTransport;
-let resendRequest;
+let brevoRequest;
 let smtpMessage;
-process.env.RESEND_API_KEY = "test-api-key";
-process.env.RESEND_FROM = "PlayTime <login@example.com>";
 const successfulEmailFetch = async (url, options) => {
-    resendRequest = { url, options };
+    brevoRequest = { url, options };
     return { ok: true, status: 200 };
 };
 global.fetch = successfulEmailFetch;
 try {
-    delete process.env.RESEND_API_KEY;
+    delete process.env.BREVO_API_KEY;
+    delete process.env.BREVO_FROM;
     process.env.SMTP_HOST = "smtp.gmail.com";
     process.env.SMTP_PORT = "587";
     process.env.SMTP_USER = "sender@gmail.com";
@@ -206,44 +209,42 @@ try {
     await sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10);
     assert.equal(smtpMessage.to, "user@example.com");
     assert.match(smtpMessage.text, /123456/);
-    assert.equal(resendRequest, undefined);
+    assert.equal(brevoRequest, undefined);
 
-    for (const key of Object.keys(smtpEnvironment)) delete process.env[key];
+    for (const key of Object.keys(mailEnvironment)) delete process.env[key];
     nodemailer.createTransport = originalCreateTransport;
-    process.env.RESEND_API_KEY = "test-api-key";
+    process.env.BREVO_API_KEY = "test-brevo-key";
+    process.env.BREVO_FROM = "PlayTime <verified@example.com>";
     await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
-    assert.equal(resendRequest.url, "https://api.resend.com/emails");
-    assert.equal(resendRequest.options.headers.Authorization, "Bearer test-api-key");
-    const resendPayload = JSON.parse(resendRequest.options.body);
-    assert.equal(resendPayload.to, "user@example.com");
-    assert.match(resendPayload.html, /&lt;User&gt;/);
+    assert.equal(brevoRequest.url, "https://api.brevo.com/v3/smtp/email");
+    assert.equal(brevoRequest.options.headers["api-key"], "test-brevo-key");
+    const brevoPayload = JSON.parse(brevoRequest.options.body);
+    assert.deepEqual(brevoPayload.sender, { name: "PlayTime", email: "verified@example.com" });
+    assert.deepEqual(brevoPayload.to, [{ email: "user@example.com", name: "<User>" }]);
+    assert.match(brevoPayload.textContent, /123456/);
+    assert.match(brevoPayload.htmlContent, /&lt;User&gt;/);
 
     global.fetch = async () => ({ ok: false, status: 401 });
     await assert.rejects(
         sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "RESEND_AUTH_FAILED" }
+        { code: "BREVO_AUTH_FAILED" }
     );
-
+    assert.match(
+        getEmailDeliveryErrorMessage({ code: "BREVO_AUTH_FAILED" }),
+        /BREVO_API_KEY/
+    );
     global.fetch = async () => ({ ok: false, status: 403 });
     await assert.rejects(
         sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "RESEND_ACCESS_DENIED" }
-    );
-    assert.match(
-        getEmailDeliveryErrorMessage({ code: "RESEND_ACCESS_DENIED" }),
-        /onboarding sender/
+        { code: "BREVO_SENDER_REJECTED" }
     );
 } finally {
     global.fetch = originalFetch;
     nodemailer.createTransport = originalCreateTransport;
-    for (const [key, value] of Object.entries(smtpEnvironment)) {
+    for (const [key, value] of Object.entries(mailEnvironment)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
     }
-    if (originalResendFrom === undefined) delete process.env.RESEND_FROM;
-    else process.env.RESEND_FROM = originalResendFrom;
-    if (originalApiKey === undefined) delete process.env.RESEND_API_KEY;
-    else process.env.RESEND_API_KEY = originalApiKey;
 }
 
 const originalStartUserFindOneAndUpdate = User.findOneAndUpdate;
@@ -258,7 +259,6 @@ const originalSetImmediate = global.setImmediate;
 const startSmtpEnvironment = Object.fromEntries(
     mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
-const startResendApiKey = process.env.RESEND_API_KEY;
 const startBrevoApiKey = process.env.BREVO_API_KEY;
 const startBrevoFrom = process.env.BREVO_FROM;
 let sentLoginEmail;
@@ -327,7 +327,6 @@ process.env.SMTP_PORT = "587";
 process.env.SMTP_USER = "sender@gmail.com";
 process.env.SMTP_PASS = "test-app-password";
 process.env.SMTP_FROM = "sender@gmail.com";
-delete process.env.RESEND_API_KEY;
 delete process.env.BREVO_API_KEY;
 delete process.env.BREVO_FROM;
 nodemailer.createTransport = () => ({
@@ -386,8 +385,6 @@ try {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
     }
-    if (startResendApiKey === undefined) delete process.env.RESEND_API_KEY;
-    else process.env.RESEND_API_KEY = startResendApiKey;
     if (startBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
     else process.env.BREVO_API_KEY = startBrevoApiKey;
     if (startBrevoFrom === undefined) delete process.env.BREVO_FROM;

@@ -149,8 +149,11 @@ function Login() {
             <section className="security-auth-card">
                 <h1>Verify this login</h1>
                 <p>
-                    Enter the six-digit code sent to
-                    {" "}{pendingLogin?.maskedEmail || "your registered email"} to finish signing in.
+                    {pendingLogin?.deliveryStatus === "pending"
+                        ? `Sending a six-digit code to ${pendingLogin.maskedEmail || "your registered email"}...`
+                        : pendingLogin?.deliveryStatus === "failed"
+                            ? "We couldn't deliver the code. Review the delivery message below or try resending."
+                            : `Enter the six-digit code sent to ${pendingLogin?.maskedEmail || "your registered email"} to finish signing in.`}
                 </p>
                 <form onSubmit={handleVerify} className="security-otp-form">
                     <label htmlFor="login-otp">Email verification code</label>

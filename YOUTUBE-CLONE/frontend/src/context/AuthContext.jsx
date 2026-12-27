@@ -154,12 +154,17 @@ export function AuthProvider({ children }) {
     const register = async (name, email, password) => {
         if (!auth) throw new Error(authConfigurationError);
 
+        const normalizedName = String(name || "").trim();
+        const normalizedEmail = String(email || "").trim();
+        if (!normalizedName) throw new Error("Enter your name.");
+        if (!normalizedEmail) throw new Error("Enter your email address.");
+
         authActionRef.current = true;
         let firebaseUser;
         try {
-            const result = await createUserWithEmailAndPassword(auth, email, password);
+            const result = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
             firebaseUser = result.user;
-            await updateProfile(firebaseUser, { displayName: name });
+            await updateProfile(firebaseUser, { displayName: normalizedName });
         } finally {
             authActionRef.current = false;
         }

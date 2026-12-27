@@ -175,11 +175,11 @@ after ten minutes, allow five attempts, and successful verification trusts that
 browser for 30 days by default.
 
 Login verification sends email asynchronously so a slow mail provider does not
-delay the OTP screen. Resend HTTPS delivery is used when `RESEND_API_KEY` and
-`RESEND_FROM` are configured; otherwise SMTP uses `SMTP_HOST`, `SMTP_PORT`,
-`SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM`. Resend requires a verified sender
-domain to deliver to arbitrary user addresses. Some hosts restrict outbound
-SMTP; use an HTTPS mail API such as Resend in that case. For Gmail SMTP use
+delay the OTP screen. Brevo HTTPS delivery uses `BREVO_API_KEY` and `BREVO_FROM`.
+If Brevo is not configured, SMTP uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
+`SMTP_PASS`, and `SMTP_FROM`. Brevo requires an approved sender to deliver to
+arbitrary user addresses. Some hosts restrict outbound SMTP; use Brevo in that
+case. For Gmail SMTP use
 `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail address for both
 `SMTP_USER` and `SMTP_FROM`, and a Google App Password for `SMTP_PASS` (not the
 regular account password). Enable 2-Step Verification before creating an App
