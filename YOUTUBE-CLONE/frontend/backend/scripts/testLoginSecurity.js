@@ -18,6 +18,7 @@ const LoginChallenge = require("../models/LoginChallenge");
 const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
 const {
     countRecentLoginCodes,
+    deliverLoginOtp,
     getEmailDeliveryErrorMessage,
     sendOtpEmail,
     startLogin
@@ -277,7 +278,9 @@ const originalEventCreate = LoginEvent.create;
 const originalEventUpdateOne = LoginEvent.updateOne;
 const originalChallengeDeleteMany = LoginChallenge.deleteMany;
 const originalChallengeCreate = LoginChallenge.create;
+const originalChallengeUpdateOne = LoginChallenge.updateOne;
 const originalStartCreateTransport = nodemailer.createTransport;
+const originalSetImmediate = global.setImmediate;
 const startSmtpEnvironment = Object.fromEntries(
     mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
@@ -287,6 +290,7 @@ const startBrevoFrom = process.env.BREVO_FROM;
 let sentLoginEmail;
 let createdChallenge;
 let updatedLoginEvent;
+let updatedChallenge;
 let synchronizedProfile;
 const startUser = {
     firebaseUid: "email-otp-user",
@@ -297,7 +301,7 @@ const startUser = {
     themePreference: "dark",
     themePreferenceSource: "automatic"
 };
-const trustedToken = "known-device-token";
+const knownDeviceToken = "known-device-token";
 const startRequest = {
     user: { uid: startUser.firebaseUid, email: startUser.email },
     body: {
@@ -307,12 +311,12 @@ const startRequest = {
     },
     ip: "127.0.0.1",
     headers: {
-        cookie: `${DEVICE_COOKIE_NAME}=${trustedToken}`,
+        cookie: `${DEVICE_COOKIE_NAME}=${knownDeviceToken}`,
         "user-agent": "Mozilla/5.0 Chrome/131.0.0.0"
     }
 };
 startUser.trustedDevices = [{
-    tokenHash: hashSecret(trustedToken),
+    tokenHash: hashSecret(knownDeviceToken),
     ...getLoginMetadata(startRequest),
     trustedAt: new Date(),
     lastSeenAt: new Date(),
@@ -321,7 +325,7 @@ startUser.trustedDevices = [{
 assert.equal(
     matchesTrustedDevice(
         startUser.trustedDevices[0],
-        hashSecret(trustedToken),
+        hashSecret(knownDeviceToken),
         getLoginMetadata(startRequest)
     ),
     true
@@ -337,20 +341,28 @@ LoginEvent.updateOne = async (filter, update) => {
 };
 LoginChallenge.deleteMany = async () => {};
 LoginChallenge.create = async (challenge) => {
-    createdChallenge = challenge;
-    return { ...challenge, deleteOne: async () => {} };
+    createdChallenge = { ...challenge, _id: "507f1f77bcf86cd799439011" };
+    return { ...createdChallenge, deleteOne: async () => {} };
+};
+LoginChallenge.updateOne = async (filter, update) => {
+    updatedChallenge = { filter, update };
+    return { matchedCount: 1 };
 };
 process.env.SMTP_HOST = "smtp.gmail.com";
 process.env.SMTP_PORT = "587";
 process.env.SMTP_USER = "sender@gmail.com";
 process.env.SMTP_PASS = "test-app-password";
 process.env.SMTP_FROM = "sender@gmail.com";
-process.env.RESEND_API_KEY = "ignored-resend-key";
+delete process.env.RESEND_API_KEY;
 delete process.env.BREVO_API_KEY;
 delete process.env.BREVO_FROM;
 nodemailer.createTransport = () => ({
     sendMail: async (message) => { sentLoginEmail = message; }
 });
+global.setImmediate = (callback) => {
+    global.queuedLoginDelivery = callback;
+    return 0;
+};
 const loginResponse = {
     statusCode: 200,
     status(code) {
@@ -367,18 +379,22 @@ try {
     assert.equal(loginResponse.statusCode, 202);
     assert.equal(loginResponse.payload.verificationMethod, "email");
     assert.equal(loginResponse.payload.maskedEmail, "r*********@example.com");
+    assert.equal(loginResponse.payload.deliveryStatus, "pending");
     assert.equal(synchronizedProfile.filter.firebaseUid, startUser.firebaseUid);
     assert.equal(synchronizedProfile.update.$set.email, startUser.email);
     assert.equal(synchronizedProfile.update.$set.profileImage, "https://example.com/avatar.png");
     assert.equal(synchronizedProfile.options.upsert, true);
-    assert.equal(sentLoginEmail.to, startUser.email);
-    const emailedOtp = sentLoginEmail.text.match(/\b\d{6}\b/)?.[0];
-    assert.ok(emailedOtp);
+    assert.equal(sentLoginEmail, undefined);
     assert.equal(createdChallenge.method, "email");
+    assert.equal(LoginChallenge.schema.path("deliveryStatus").defaultValue, "pending");
+    assert.equal(updatedLoginEvent, undefined);
+    await deliverLoginOtp(createdChallenge, startUser, "123456", 10);
+    assert.equal(sentLoginEmail.to, startUser.email);
     assert.equal(
-        verifyOtpHash(emailedOtp, createdChallenge.otpSalt, createdChallenge.otpHash),
+        verifyOtpHash("123456", createdChallenge.otpSalt, createdChallenge.otpHash),
         true
     );
+    assert.equal(updatedChallenge.update.$set.deliveryStatus, "sent");
     assert.equal(updatedLoginEvent.update.$set.status, "otp_required");
 } finally {
     User.findOneAndUpdate = originalStartUserFindOneAndUpdate;
@@ -387,7 +403,10 @@ try {
     LoginEvent.updateOne = originalEventUpdateOne;
     LoginChallenge.deleteMany = originalChallengeDeleteMany;
     LoginChallenge.create = originalChallengeCreate;
+    LoginChallenge.updateOne = originalChallengeUpdateOne;
     nodemailer.createTransport = originalStartCreateTransport;
+    global.setImmediate = originalSetImmediate;
+    delete global.queuedLoginDelivery;
     for (const [key, value] of Object.entries(startSmtpEnvironment)) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
@@ -410,7 +429,12 @@ try {
     const fixedNow = new Date("2026-12-17T12:00:00.000Z");
     assert.equal(await countRecentLoginCodes("test-user", fixedNow), 2);
     assert.equal(loginEventQuery.firebaseUid, "test-user");
-    assert.deepEqual(loginEventQuery.status.$in, ["otp_required", "authenticator_required"]);
+    assert.deepEqual(loginEventQuery.status.$in, [
+        "otp_delivery_pending",
+        "otp_required",
+        "otp_delivery_failed",
+        "authenticator_required"
+    ]);
     assert.deepEqual(loginEventQuery.createdAt.$gte, new Date("2026-12-17T11:00:00.000Z"));
     assert(LoginEvent.schema.path("status").enumValues.includes("otp_delivery_pending"));
     assert(LoginEvent.schema.path("status").enumValues.includes("authenticator_enrolled"));

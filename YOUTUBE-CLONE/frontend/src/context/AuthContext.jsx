@@ -1,5 +1,6 @@
 import {
     createContext,
+    useCallback,
     useContext,
     useEffect,
     useRef,
@@ -229,6 +230,26 @@ export function AuthProvider({ children }) {
         return data;
     };
 
+    const checkLoginOtpDelivery = useCallback(async () => {
+        const challengeId = pendingLogin?.challengeId;
+        const firebaseUser = firebaseUserRef.current;
+        if (!challengeId || !firebaseUser) {
+            throw new Error("Sign in again to check email verification delivery.");
+        }
+
+        const token = await firebaseUser.getIdToken();
+        const response = await apiFetch(
+            `${API}/security/delivery/${encodeURIComponent(challengeId)}`,
+            { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to check email delivery");
+        setPendingLogin((current) => current?.challengeId === challengeId
+            ? { ...current, ...data }
+            : current);
+        return data;
+    }, [pendingLogin?.challengeId]);
+
     const resendLoginOtp = async () => {
         if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
             throw new Error("Sign in again to request a verification code.");
@@ -245,7 +266,12 @@ export function AuthProvider({ children }) {
         });
         const data = await response.json();
         if (!response.ok) throw new Error(data.message || "Unable to resend verification code");
-        setPendingLogin((current) => ({ ...current, expiresAt: data.expiresAt }));
+        setPendingLogin((current) => ({
+            ...current,
+            expiresAt: data.expiresAt,
+            deliveryStatus: data.deliveryStatus || "pending",
+            deliveryError: ""
+        }));
         return data;
     };
 
@@ -299,6 +325,7 @@ export function AuthProvider({ children }) {
                 login,
                 logout,
                 verifyLoginOtp,
+                checkLoginOtpDelivery,
                 resendLoginOtp,
                 retryLoginVerification,
                 saveThemePreference

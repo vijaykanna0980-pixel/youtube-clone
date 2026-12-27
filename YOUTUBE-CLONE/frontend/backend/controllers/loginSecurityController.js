@@ -41,7 +41,14 @@ const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
 const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
     LoginEvent.countDocuments({
         firebaseUid,
-        status: { $in: ["otp_required", "authenticator_required"] },
+        status: {
+            $in: [
+                "otp_delivery_pending",
+                "otp_required",
+                "otp_delivery_failed",
+                "authenticator_required"
+            ]
+        },
         createdAt: { $gte: new Date(now.getTime() - LOGIN_CODE_WINDOW_MS) }
     });
 
@@ -198,12 +205,6 @@ const sendOtpEmail = async (user, otp, expiryMinutes) => {
             <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`;
     if (await sendWithBrevo({ user, subject, text, html })) return;
 
-    if (hasSmtpConfiguration()) {
-        const { from, transporter } = getMailer();
-        await transporter.sendMail({ from, to: user.email, subject, text, html });
-        return;
-    }
-
     const resendApiKey = process.env.RESEND_API_KEY?.trim();
     if (resendApiKey) {
         const from = process.env.RESEND_FROM?.trim();
@@ -252,8 +253,66 @@ const sendOtpEmail = async (user, otp, expiryMinutes) => {
         return;
     }
 
+    if (hasSmtpConfiguration()) {
+        const { from, transporter } = getMailer();
+        await transporter.sendMail({ from, to: user.email, subject, text, html });
+        return;
+    }
+
     const { from, transporter } = getMailer();
     await transporter.sendMail({ from, to: user.email, subject, text, html });
+};
+
+const deliverLoginOtp = async (challenge, user, otp, expiryMinutes) => {
+    try {
+        await sendOtpEmail(user, otp, expiryMinutes);
+    } catch (error) {
+        const deliveryError = getEmailDeliveryErrorMessage(error);
+        console.error("Unable to deliver login verification email:", error);
+        try {
+            const result = await LoginChallenge.updateOne(
+                { _id: challenge._id, usedAt: null, lastSentAt: challenge.lastSentAt },
+                { $set: { deliveryStatus: "failed", deliveryError } }
+            );
+            if (result.matchedCount) {
+                await LoginEvent.updateOne(
+                    { _id: challenge.loginEventId },
+                    {
+                        $set: {
+                            status: "otp_delivery_failed",
+                            failureReason: deliveryError
+                        }
+                    }
+                );
+            }
+        } catch (statusError) {
+            console.error("Unable to record login email delivery failure:", statusError);
+        }
+        return;
+    }
+
+    try {
+        const result = await LoginChallenge.updateOne(
+            { _id: challenge._id, usedAt: null, lastSentAt: challenge.lastSentAt },
+            { $set: { deliveryStatus: "sent", deliveryError: "" } }
+        );
+        if (result.matchedCount) {
+            await LoginEvent.updateOne(
+                { _id: challenge.loginEventId, status: "otp_delivery_pending" },
+                { $set: { status: "otp_required", failureReason: "" } }
+            );
+        }
+    } catch (error) {
+        console.error("Unable to record successful login email delivery:", error);
+    }
+};
+
+const queueLoginOtpDelivery = (challenge, user, otp, expiryMinutes) => {
+    setImmediate(() => {
+        deliverLoginOtp(challenge, user, otp, expiryMinutes).catch((error) => {
+            console.error("Unable to update login verification delivery status:", error);
+        });
+    });
 };
 
 const maskEmail = (email) => {
@@ -399,43 +458,46 @@ const startLogin = async (req, res) => {
             expiresAt: new Date(now.getTime() + expiryMinutes * 60 * 1000),
             lastSentAt: now
         });
-
-        try {
-            await sendOtpEmail(user, otp, expiryMinutes);
-            await LoginEvent.updateOne(
-                { _id: loginEvent._id, status: "otp_delivery_pending" },
-                { $set: { status: "otp_required" } }
-            );
-        } catch (error) {
-            await Promise.all([
-                challenge.deleteOne(),
-                LoginEvent.updateOne(
-                    { _id: loginEvent._id },
-                    {
-                        $set: {
-                            status: "otp_delivery_failed",
-                            failureReason: "Email delivery failed"
-                        }
-                    }
-                )
-            ]);
-            console.error("Unable to deliver login verification email:", error);
-            return res.status(503).json({
-                code: error.code || "LOGIN_EMAIL_DELIVERY_FAILED",
-                message: getEmailDeliveryErrorMessage(error)
-            });
-        }
+        queueLoginOtpDelivery(challenge, user, otp, expiryMinutes);
 
         return res.status(202).json({
             verificationRequired: true,
             verificationMethod: "email",
             challengeId: challenge._id,
             maskedEmail: maskEmail(user.email),
+            deliveryStatus: "pending",
             expiresAt: challenge.expiresAt
         });
     } catch (error) {
         console.error("Unable to start login verification:", error);
         return res.status(500).json({ message: "Unable to verify this login" });
+    }
+};
+
+const getLoginOtpDeliveryStatus = async (req, res) => {
+    const { challengeId } = req.params || {};
+    if (!mongoose.isValidObjectId(challengeId)) {
+        return res.status(400).json({ message: "Invalid verification request" });
+    }
+
+    try {
+        const challenge = await LoginChallenge.findOne({
+            _id: challengeId,
+            firebaseUid: req.user.uid,
+            method: "email",
+            usedAt: null,
+            expiresAt: { $gt: new Date() }
+        }).select("deliveryStatus deliveryError");
+        if (!challenge) {
+            return res.status(404).json({ message: "This verification request expired. Sign in again." });
+        }
+        return res.json({
+            deliveryStatus: challenge.deliveryStatus || "sent",
+            deliveryError: challenge.deliveryError || ""
+        });
+    } catch (error) {
+        console.error("Unable to check login email delivery:", error);
+        return res.status(500).json({ message: "Unable to check login email delivery" });
     }
 };
 
@@ -694,7 +756,7 @@ const resendLoginOtp = async (req, res) => {
             return res.status(429).json({ message: "No more codes can be sent for this login. Sign in again." });
         }
         const retryAfter = challenge.lastSentAt.getTime() + OTP_RESEND_DELAY_MS - Date.now();
-        if (retryAfter > 0) {
+        if (challenge.deliveryStatus !== "failed" && retryAfter > 0) {
             return res.status(429).json({
                 message: `Wait ${Math.ceil(retryAfter / 1000)} seconds before requesting another code.`
             });
@@ -713,30 +775,19 @@ const resendLoginOtp = async (req, res) => {
         challenge.resendCount += 1;
         challenge.lastSentAt = now;
         challenge.expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
+        challenge.deliveryStatus = "pending";
+        challenge.deliveryError = "";
         await challenge.save();
+        await LoginEvent.updateOne(
+            { _id: challenge.loginEventId, firebaseUid: req.user.uid },
+            { $set: { status: "otp_delivery_pending", failureReason: "" } }
+        );
+        queueLoginOtpDelivery(challenge, user, otp, expiryMinutes);
 
-        try {
-            await sendOtpEmail(user, otp, expiryMinutes);
-        } catch (error) {
-            challenge.usedAt = new Date();
-            await challenge.save();
-            await LoginEvent.updateOne(
-                { _id: challenge.loginEventId, firebaseUid: req.user.uid },
-                {
-                    $set: {
-                        status: "otp_delivery_failed",
-                        failureReason: "Email delivery failed"
-                    }
-                }
-            );
-            console.error("Unable to resend login verification email:", error);
-            return res.status(503).json({
-                code: error.code || "LOGIN_EMAIL_DELIVERY_FAILED",
-                message: getEmailDeliveryErrorMessage(error)
-            });
-        }
-
-        return res.json({ expiresAt: challenge.expiresAt });
+        return res.json({
+            expiresAt: challenge.expiresAt,
+            deliveryStatus: "pending"
+        });
     } catch (error) {
         console.error("Unable to resend login verification:", error);
         return res.status(500).json({ message: "Unable to resend the verification code" });
@@ -891,6 +942,8 @@ module.exports = {
     confirmAuthenticatorEnrollment,
     enableAuthenticator,
     getEmailDeliveryErrorMessage,
+    getLoginOtpDeliveryStatus,
+    deliverLoginOtp,
     getSecurityHistory,
     recordFailedPasswordLogin,
     resendLoginOtp,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useAuth } from "../context/AuthContext";
 import "./Security.css";
 
@@ -9,6 +9,7 @@ function Login() {
         sessionStatus,
         securityError,
         authError,
+        checkLoginOtpDelivery,
         verifyLoginOtp,
         resendLoginOtp,
         retryLoginVerification,
@@ -20,6 +21,50 @@ function Login() {
     const [code, setCode] = useState("");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
+
+    useEffect(() => {
+        if (!pendingLogin?.challengeId) return undefined;
+
+        if (pendingLogin.deliveryStatus === "sent") {
+            setMessage(`A verification code was sent to ${pendingLogin.maskedEmail || "your registered email"}.`);
+            return undefined;
+        }
+        if (pendingLogin.deliveryStatus === "failed") {
+            setMessage(pendingLogin.deliveryError || "Email delivery failed. Try resending the code.");
+            return undefined;
+        }
+
+        let active = true;
+        let timer;
+        const checkDelivery = async () => {
+            try {
+                const result = await checkLoginOtpDelivery();
+                if (!active) return;
+                if (result.deliveryStatus === "sent") {
+                    setMessage(`A verification code was sent to ${pendingLogin.maskedEmail || "your registered email"}.`);
+                } else if (result.deliveryStatus === "failed") {
+                    setMessage(result.deliveryError || "Email delivery failed. Try resending the code.");
+                } else {
+                    timer = window.setTimeout(checkDelivery, 1500);
+                }
+            } catch (error) {
+                if (!active) return;
+                setMessage(error.message);
+                timer = window.setTimeout(checkDelivery, 4000);
+            }
+        };
+        timer = window.setTimeout(checkDelivery, 1000);
+        return () => {
+            active = false;
+            window.clearTimeout(timer);
+        };
+    }, [
+        pendingLogin?.challengeId,
+        pendingLogin?.deliveryStatus,
+        pendingLogin?.deliveryError,
+        pendingLogin?.maskedEmail,
+        checkLoginOtpDelivery
+    ]);
 
     if (authError) {
         return (
@@ -37,7 +82,7 @@ function Login() {
         try {
             const result = await login(email, password);
             setMessage(result.verificationRequired
-                ? `A verification code was sent to ${result.maskedEmail || "your registered email"}.`
+                ? `Sending a verification code to ${result.maskedEmail || "your registered email"}...`
                 : "Login successful.");
         } catch (error) {
             setMessage(error.message);
@@ -66,7 +111,7 @@ function Login() {
         setMessage("");
         try {
             await resendLoginOtp();
-            setMessage("A new verification code was sent.");
+            setMessage("Sending a new verification code...");
         } catch (error) {
             setMessage(error.message);
         } finally {

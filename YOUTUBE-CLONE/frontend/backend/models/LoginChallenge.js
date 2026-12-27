@@ -20,6 +20,15 @@ const loginChallengeSchema = new mongoose.Schema({
         enum: ["email", "authenticator"],
         default: "email"
     },
+    deliveryStatus: {
+        type: String,
+        enum: ["pending", "sent", "failed"],
+        default: "pending"
+    },
+    deliveryError: {
+        type: String,
+        default: ""
+    },
     otpHash: {
         type: String,
         required: true
