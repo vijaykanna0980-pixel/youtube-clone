@@ -18,6 +18,7 @@ const {
     confirmAuthenticatorEnrollment,
     enableAuthenticator,
     recordFailedPasswordLogin,
+    resendLoginOtp,
     revokeTrustedDevice,
     startLogin,
     updateThemePreference,
@@ -32,6 +33,7 @@ router.post("/security/authenticator/setup", verifyToken, beginAuthenticatorSetu
 router.post("/security/authenticator/enable", verifyToken, enableAuthenticator);
 router.post("/security/authenticator/confirm", verifyToken, confirmAuthenticatorEnrollment);
 router.post("/security/verify", verifyToken, verifyLoginOtp);
+router.post("/security/resend", verifyToken, resendLoginOtp);
 router.get("/security/history", verifyToken, requireTrustedDevice, getSecurityHistory);
 router.patch("/preferences/theme", verifyToken, requireTrustedDevice, updateThemePreference);
 router.delete(

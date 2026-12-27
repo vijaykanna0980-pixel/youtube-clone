@@ -11,6 +11,7 @@ function Login() {
         authError,
         checkLoginOtpDelivery,
         verifyLoginOtp,
+        resendLoginOtp,
         retryLoginVerification,
         logout
     } = useAuth();
@@ -105,6 +106,20 @@ function Login() {
         }
     };
 
+    const handleResend = async () => {
+        setBusy(true);
+        setMessage("");
+        try {
+            await resendLoginOtp();
+            setCode("");
+            setMessage("Sending a new verification code...");
+        } catch (error) {
+            setMessage(error.message);
+        } finally {
+            setBusy(false);
+        }
+    };
+
     const handleRetry = async () => {
         setBusy(true);
         setMessage("");
@@ -161,6 +176,14 @@ function Login() {
                                 : "Verify and sign in"}
                     </button>
                 </form>
+                <button
+                    className="security-link-button"
+                    type="button"
+                    onClick={handleResend}
+                    disabled={busy || pendingLogin?.deliveryStatus === "pending"}
+                >
+                    {busy ? "Sending..." : "Resend code"}
+                </button>
                 <button className="security-link-button" type="button" onClick={handleLogout} disabled={busy}>
                     Cancel and sign out
                 </button>

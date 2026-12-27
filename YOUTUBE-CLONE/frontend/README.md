@@ -174,7 +174,7 @@ session can be restored without asking for the password again. Challenges expire
 after ten minutes, allow five attempts, and successful verification trusts that
 browser for 30 days by default.
 New accounts complete the same email verification before the site opens.
-If initial delivery fails, sign out and sign in again to request a fresh code.
+Use “Resend code” if an email is delayed or delivery failed.
 
 Login verification sends email asynchronously so a slow mail provider does not
 delay the OTP screen. Brevo HTTPS delivery uses `BREVO_API_KEY` and `BREVO_FROM`.
@@ -184,9 +184,11 @@ arbitrary user addresses. Some hosts restrict outbound SMTP; use Brevo in that
 case. For Gmail SMTP use
 `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail address for both
 `SMTP_USER` and `SMTP_FROM`, and a Google App Password for `SMTP_PASS` (not the
-regular account password). Enable 2-Step Verification before creating an App
-Password in the Google Account security settings. Never commit or share the
-app password.
+regular account password). Spaces copied from Google are removed automatically.
+Enable 2-Step Verification before creating an App Password in Google Account
+security settings. Set these variables only in the backend's Render environment,
+never in frontend settings. If the hosting provider blocks outbound SMTP, use
+Brevo instead. Never commit or share the app password.
 The security settings page at `/profile/security` shows recent login events,
 approximate IP-based location, and trusted devices, and lets the user revoke
 devices. Device trust is stored in an HTTP-only cookie and can be removed from

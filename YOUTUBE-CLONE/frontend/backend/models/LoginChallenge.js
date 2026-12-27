@@ -46,6 +46,11 @@ const loginChallengeSchema = new mongoose.Schema({
         default: 0,
         min: 0
     },
+    resendCount: {
+        type: Number,
+        default: 0,
+        min: 0
+    },
     lastSentAt: {
         type: Date,
         required: true

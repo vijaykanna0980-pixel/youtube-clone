@@ -264,6 +264,31 @@ export function AuthProvider({ children }) {
         return data;
     }, [pendingLogin?.challengeId]);
 
+    const resendLoginOtp = async () => {
+        if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
+            throw new Error("Sign in again to request a verification code.");
+        }
+
+        const token = await firebaseUserRef.current.getIdToken();
+        const response = await apiFetch(`${API}/security/resend`, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${token}`
+            },
+            body: JSON.stringify({ challengeId: pendingLogin.challengeId })
+        });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to resend verification code");
+        setPendingLogin((current) => ({
+            ...current,
+            expiresAt: data.expiresAt,
+            deliveryStatus: data.deliveryStatus || "pending",
+            deliveryError: ""
+        }));
+        return data;
+    };
+
     const retryLoginVerification = async () => {
         if (!firebaseUserRef.current) return;
         sessionResultRef.current = null;
@@ -316,6 +341,7 @@ export function AuthProvider({ children }) {
                 logout,
                 verifyLoginOtp,
                 checkLoginOtpDelivery,
+                resendLoginOtp,
                 retryLoginVerification,
                 saveThemePreference
             }}

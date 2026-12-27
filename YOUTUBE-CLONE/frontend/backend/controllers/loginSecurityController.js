@@ -16,6 +16,8 @@ const {
 const {
     DEVICE_COOKIE_NAME,
     MAX_OTP_ATTEMPTS,
+    MAX_OTP_RESENDS,
+    OTP_RESEND_DELAY_MS,
     applyAutomaticTheme,
     createOtp,
     createTrustedDeviceCookie,
@@ -52,7 +54,10 @@ const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
 
 const getEmailDeliveryErrorMessage = (error) => {
     if (error.code === "LOGIN_EMAIL_NOT_CONFIGURED") {
-        return "Login email is not configured. Set BREVO_API_KEY and BREVO_FROM, or configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM.";
+        if (error.missingConfiguration?.length) {
+            return `Login email is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}. For Gmail, use a Google App Password for SMTP_PASS.`;
+        }
+        return "Login email is not configured. For Gmail, set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER, SMTP_PASS (a Google App Password), and SMTP_FROM. Otherwise configure BREVO_API_KEY and BREVO_FROM.";
     }
 
     if (error.code === "BREVO_SENDER_MISSING") {
@@ -77,32 +82,49 @@ const getEmailDeliveryErrorMessage = (error) => {
 
     if (error.code === "EAUTH" || error.responseCode === 535) {
         if (/gmail|googlemail/i.test(process.env.SMTP_HOST || "")) {
-            return "Gmail rejected the SMTP sign-in. Use your full Gmail address as SMTP_USER and a Google App Password (not your normal Gmail password) as SMTP_PASS. Enable 2-Step Verification, create an App Password in your Google Account, set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_FROM to the same Gmail address, then restart the backend.";
+            return "Gmail rejected the SMTP sign-in. Use your full Gmail address as SMTP_USER and SMTP_FROM, and a Google App Password (not your normal Gmail password) as SMTP_PASS. Enable 2-Step Verification, create an App Password in your Google Account, then set SMTP_HOST=smtp.gmail.com and SMTP_PORT=587 in the backend deployment.";
         }
         return "Your SMTP provider rejected the login credentials. Check SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in backend/.env. Use the provider's SMTP/app password, then restart the backend.";
     }
 
-    if (["ETIMEDOUT", "ECONNECTION", "ESOCKET"].includes(error.code)) {
-        return "The backend could not connect to the SMTP server. Check SMTP_HOST and SMTP_PORT and confirm the server allows outbound SMTP connections.";
+    if (["ETIMEDOUT", "ECONNECTION", "ESOCKET", "ECONNECTIONTIMEDOUT"].includes(error.code)) {
+        return "The backend could not connect to the SMTP server. Check SMTP_HOST and SMTP_PORT; the hosting provider may block SMTP. If so, configure Brevo email delivery instead.";
     }
 
     return "The backend could not send the login verification email. Check the configured Brevo or SMTP settings and backend logs, then try again.";
 };
 
 const getMailer = () => {
-    const { SMTP_HOST, SMTP_USER, SMTP_PASS, SMTP_FROM } = process.env;
-    if (!SMTP_HOST || !SMTP_USER || !SMTP_PASS || !SMTP_FROM) {
+    const SMTP_HOST = process.env.SMTP_HOST?.trim();
+    const SMTP_USER = process.env.SMTP_USER?.trim();
+    const isGmail = /^(smtp\.)?(gmail|googlemail)\.com$/i.test(SMTP_HOST || "");
+    const configuredPassword = process.env.SMTP_PASS?.trim();
+    const SMTP_PASS = isGmail ? configuredPassword?.replace(/\s/g, "") : configuredPassword;
+    const SMTP_FROM = process.env.SMTP_FROM?.trim() || (isGmail ? SMTP_USER : "");
+    const missingConfiguration = [
+        ["SMTP_HOST", SMTP_HOST],
+        ["SMTP_USER", SMTP_USER],
+        ["SMTP_PASS", SMTP_PASS],
+        ["SMTP_FROM", SMTP_FROM]
+    ].filter(([, value]) => !value).map(([key]) => key);
+    if (missingConfiguration.length) {
         const error = new Error("Email OTP delivery is not configured on the backend");
         error.code = "LOGIN_EMAIL_NOT_CONFIGURED";
+        error.missingConfiguration = missingConfiguration;
         throw error;
     }
 
+    const port = Number(process.env.SMTP_PORT || 587);
     return {
         from: SMTP_FROM,
         transporter: nodemailer.createTransport({
             host: SMTP_HOST,
-            port: Number(process.env.SMTP_PORT || 587),
-            secure: Number(process.env.SMTP_PORT) === 465,
+            port,
+            secure: port === 465,
+            requireTLS: isGmail && port === 587,
+            connectionTimeout: 10000,
+            greetingTimeout: 10000,
+            socketTimeout: 15000,
             auth: { user: SMTP_USER, pass: SMTP_PASS }
         })
     };
@@ -662,6 +684,66 @@ const verifyLoginOtp = async (req, res) => {
     }
 };
 
+const resendLoginOtp = async (req, res) => {
+    const { challengeId } = req.body || {};
+    if (!mongoose.isValidObjectId(challengeId)) {
+        return res.status(400).json({ message: "Invalid verification request" });
+    }
+
+    try {
+        const challenge = await LoginChallenge.findOne({
+            _id: challengeId,
+            firebaseUid: req.user.uid,
+            method: "email",
+            usedAt: null,
+            expiresAt: { $gt: new Date() }
+        });
+        if (!challenge) {
+            return res.status(400).json({ message: "This verification request expired. Sign in again." });
+        }
+        const resendCount = Number(challenge.resendCount || 0);
+        if (resendCount >= MAX_OTP_RESENDS) {
+            return res.status(429).json({ message: "No more codes can be sent for this login. Sign in again." });
+        }
+        const retryAfter = challenge.lastSentAt.getTime() + OTP_RESEND_DELAY_MS - Date.now();
+        if (challenge.deliveryStatus !== "failed" && retryAfter > 0) {
+            return res.status(429).json({
+                message: `Wait ${Math.ceil(retryAfter / 1000)} seconds before requesting another code.`
+            });
+        }
+
+        const user = await User.findOne({ firebaseUid: req.user.uid })
+            .select("+trustedDevices.tokenHash");
+        if (!user) return res.status(404).json({ message: "User profile not found" });
+        const otp = createOtp();
+        const otpSalt = crypto.randomBytes(16).toString("hex");
+        const now = new Date();
+        const expiryMinutes = getOtpExpiryMinutes();
+        challenge.otpSalt = otpSalt;
+        challenge.otpHash = hashOtp(otp, otpSalt);
+        challenge.attempts = 0;
+        challenge.resendCount = resendCount + 1;
+        challenge.lastSentAt = now;
+        challenge.expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
+        challenge.deliveryStatus = "pending";
+        challenge.deliveryError = "";
+        await challenge.save();
+        await LoginEvent.updateOne(
+            { _id: challenge.loginEventId, firebaseUid: req.user.uid },
+            { $set: { status: "otp_delivery_pending", failureReason: "" } }
+        );
+        queueLoginOtpDelivery(challenge, user, otp, expiryMinutes);
+
+        return res.json({
+            expiresAt: challenge.expiresAt,
+            deliveryStatus: "pending"
+        });
+    } catch (error) {
+        console.error("Unable to resend login verification:", error);
+        return res.status(500).json({ message: "Unable to resend the verification code" });
+    }
+};
+
 const recordFailedPasswordLogin = async (req, res) => {
     const email = String(req.body?.email || "").trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
@@ -813,6 +895,7 @@ module.exports = {
     getLoginOtpDeliveryStatus,
     getSecurityHistory,
     recordFailedPasswordLogin,
+    resendLoginOtp,
     revokeTrustedDevice,
     sendOtpEmail,
     startLogin,

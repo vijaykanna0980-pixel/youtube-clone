@@ -19,6 +19,7 @@ const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
 const {
     countRecentLoginCodes,
     getEmailDeliveryErrorMessage,
+    resendLoginOtp,
     sendOtpEmail,
     startLogin
 } = require("../controllers/loginSecurityController");
@@ -38,7 +39,7 @@ delete process.env.BREVO_API_KEY;
 delete process.env.BREVO_FROM;
 assert.match(
     getEmailDeliveryErrorMessage({ code: "LOGIN_EMAIL_NOT_CONFIGURED" }),
-    /BREVO_API_KEY.*SMTP_HOST/
+    /SMTP_HOST.*BREVO_API_KEY/
 );
 const originalSmtpHost = process.env.SMTP_HOST;
 process.env.SMTP_HOST = "smtp.gmail.com";
@@ -190,6 +191,7 @@ const mailEnvironment = Object.fromEntries(
 const originalCreateTransport = nodemailer.createTransport;
 let brevoRequest;
 let smtpMessage;
+let smtpOptions;
 const successfulEmailFetch = async (url, options) => {
     brevoRequest = { url, options };
     return { ok: true, status: 200 };
@@ -201,18 +203,44 @@ try {
     process.env.SMTP_HOST = "smtp.gmail.com";
     process.env.SMTP_PORT = "587";
     process.env.SMTP_USER = "sender@gmail.com";
-    process.env.SMTP_PASS = "test-app-password";
-    process.env.SMTP_FROM = "sender@gmail.com";
-    nodemailer.createTransport = () => ({
+    process.env.SMTP_PASS = "test app password";
+    delete process.env.SMTP_FROM;
+    nodemailer.createTransport = (options) => {
+        smtpOptions = options;
+        return {
         sendMail: async (message) => { smtpMessage = message; }
-    });
+        };
+    };
     await sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10);
     assert.equal(smtpMessage.to, "user@example.com");
+    assert.equal(smtpMessage.from, "sender@gmail.com");
     assert.match(smtpMessage.text, /123456/);
+    assert.equal(smtpOptions.host, "smtp.gmail.com");
+    assert.equal(smtpOptions.port, 587);
+    assert.equal(smtpOptions.secure, false);
+    assert.equal(smtpOptions.requireTLS, true);
+    assert.equal(smtpOptions.auth.pass, "testapppassword");
     assert.equal(brevoRequest, undefined);
 
     for (const key of Object.keys(mailEnvironment)) delete process.env[key];
     nodemailer.createTransport = originalCreateTransport;
+    process.env.SMTP_HOST = "smtp.gmail.com";
+    process.env.SMTP_USER = "sender@gmail.com";
+    delete process.env.SMTP_PASS;
+    await assert.rejects(
+        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
+        { code: "LOGIN_EMAIL_NOT_CONFIGURED" }
+    );
+    assert.match(
+        getEmailDeliveryErrorMessage({
+            code: "LOGIN_EMAIL_NOT_CONFIGURED",
+            missingConfiguration: ["SMTP_PASS"]
+        }),
+        /SMTP_PASS/
+    );
+
+    delete process.env.SMTP_HOST;
+    delete process.env.SMTP_USER;
     process.env.BREVO_API_KEY = "test-brevo-key";
     process.env.BREVO_FROM = "PlayTime <verified@example.com>";
     await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
@@ -389,6 +417,113 @@ try {
     else process.env.BREVO_API_KEY = startBrevoApiKey;
     if (startBrevoFrom === undefined) delete process.env.BREVO_FROM;
     else process.env.BREVO_FROM = startBrevoFrom;
+}
+
+const originalResendChallengeFindOne = LoginChallenge.findOne;
+const originalResendChallengeUpdateOne = LoginChallenge.updateOne;
+const originalResendUserFindOne = User.findOne;
+const originalResendEventUpdateOne = LoginEvent.updateOne;
+const originalResendCreateTransport = nodemailer.createTransport;
+const originalResendSetImmediate = global.setImmediate;
+const resendSmtpEnvironment = Object.fromEntries(
+    ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "BREVO_API_KEY", "BREVO_FROM"]
+        .map((key) => [key, process.env[key]])
+);
+let resendEmail;
+let resendEventUpdate;
+let resendChallengeUpdate;
+let queuedResendDelivery;
+const resendChallenge = {
+    _id: "507f1f77bcf86cd799439011",
+    firebaseUid: "email-otp-user",
+    loginEventId: "email-otp-login-event",
+    method: "email",
+    deliveryStatus: "sent",
+    deliveryError: "",
+    otpHash: "old-hash",
+    otpSalt: "old-salt",
+    attempts: 2,
+    resendCount: 0,
+    lastSentAt: new Date(Date.now() - 61_000),
+    expiresAt: new Date(Date.now() + 60_000),
+    usedAt: null,
+    save: async () => {}
+};
+LoginChallenge.findOne = async () => resendChallenge;
+LoginChallenge.updateOne = async (filter, update) => {
+    resendChallengeUpdate = { filter, update };
+    return { matchedCount: 1 };
+};
+User.findOne = () => ({ select: async () => startUser });
+LoginEvent.updateOne = async (filter, update) => {
+    resendEventUpdate = { filter, update };
+};
+process.env.SMTP_HOST = "smtp.gmail.com";
+process.env.SMTP_PORT = "587";
+process.env.SMTP_USER = "sender@gmail.com";
+process.env.SMTP_PASS = "test-app-password";
+process.env.SMTP_FROM = "sender@gmail.com";
+delete process.env.BREVO_API_KEY;
+delete process.env.BREVO_FROM;
+nodemailer.createTransport = () => ({
+    sendMail: async (message) => { resendEmail = message; }
+});
+global.setImmediate = (callback) => {
+    queuedResendDelivery = callback;
+    return 0;
+};
+const resendResponse = {
+    statusCode: 200,
+    status(code) {
+        this.statusCode = code;
+        return this;
+    },
+    json(payload) {
+        this.payload = payload;
+        return this;
+    }
+};
+try {
+    await resendLoginOtp(
+        { user: { uid: "email-otp-user" }, body: { challengeId: resendChallenge._id } },
+        resendResponse
+    );
+    assert.equal(resendResponse.statusCode, 200);
+    assert.equal(resendResponse.payload.deliveryStatus, "pending");
+    assert.equal(resendChallenge.resendCount, 1);
+    assert.equal(resendChallenge.attempts, 0);
+    assert.equal(resendChallenge.deliveryStatus, "pending");
+    assert.equal(resendEventUpdate.update.$set.status, "otp_delivery_pending");
+    await queuedResendDelivery();
+    assert.equal(resendEmail.to, startUser.email);
+    const resentOtp = resendEmail.text.match(/\b\d{6}\b/)?.[0];
+    assert.equal(verifyOtpHash(resentOtp, resendChallenge.otpSalt, resendChallenge.otpHash), true);
+    assert.equal(resendChallengeUpdate.update.$set.deliveryStatus, "sent");
+    assert.equal(resendEventUpdate.update.$set.status, "otp_required");
+
+    resendChallenge.lastSentAt = new Date();
+    resendChallenge.deliveryStatus = "sent";
+    const rateLimitedResponse = {
+        ...resendResponse,
+        statusCode: 200,
+        payload: undefined
+    };
+    await resendLoginOtp(
+        { user: { uid: "email-otp-user" }, body: { challengeId: resendChallenge._id } },
+        rateLimitedResponse
+    );
+    assert.equal(rateLimitedResponse.statusCode, 429);
+} finally {
+    LoginChallenge.findOne = originalResendChallengeFindOne;
+    LoginChallenge.updateOne = originalResendChallengeUpdateOne;
+    User.findOne = originalResendUserFindOne;
+    LoginEvent.updateOne = originalResendEventUpdateOne;
+    nodemailer.createTransport = originalResendCreateTransport;
+    global.setImmediate = originalResendSetImmediate;
+    for (const [key, value] of Object.entries(resendSmtpEnvironment)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
 }
 
 const originalCountDocuments = LoginEvent.countDocuments;
