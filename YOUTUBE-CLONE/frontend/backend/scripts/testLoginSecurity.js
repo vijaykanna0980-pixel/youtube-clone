@@ -50,10 +50,22 @@ assert.match(
 );
 if (originalSmtpHost === undefined) delete process.env.SMTP_HOST;
 else process.env.SMTP_HOST = originalSmtpHost;
-assert.match(
-    getEmailDeliveryErrorMessage({ code: "ETIMEDOUT" }),
-    /SMTP server/
-);
+for (const code of [
+    "ETIMEDOUT",
+    "ECONNECTION",
+    "ECONNECTIONTIMEDOUT",
+    "ECONNREFUSED",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "EAI_AGAIN",
+    "EDNS",
+    "ESOCKET"
+]) {
+    assert.match(
+        getEmailDeliveryErrorMessage({ code }),
+        /BREVO_API_KEY.*HTTPS/
+    );
+}
 if (originalBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
 else process.env.BREVO_API_KEY = originalBrevoApiKey;
 if (originalBrevoFrom === undefined) delete process.env.BREVO_FROM;

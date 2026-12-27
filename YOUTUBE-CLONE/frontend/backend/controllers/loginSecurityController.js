@@ -37,6 +37,17 @@ const MAX_FAILED_PASSWORD_REPORTS_PER_WINDOW = 10;
 const FAILED_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_CODES_PER_HOUR = 5;
 const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
+const SMTP_CONNECTION_ERROR_CODES = new Set([
+    "ETIMEDOUT",
+    "ECONNECTION",
+    "ECONNECTIONTIMEDOUT",
+    "ECONNREFUSED",
+    "EHOSTUNREACH",
+    "ENETUNREACH",
+    "EAI_AGAIN",
+    "EDNS",
+    "ESOCKET"
+]);
 const LOGIN_CODE_EVENT_STATUSES = [
     "otp_delivery_pending",
     "otp_required",
@@ -99,8 +110,8 @@ const getEmailDeliveryErrorMessage = (error) => {
         return "Your SMTP provider rejected the login credentials. Check SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in backend/.env. Use the provider's SMTP/app password, then restart the backend.";
     }
 
-    if (["ETIMEDOUT", "ECONNECTION", "ESOCKET", "ECONNECTIONTIMEDOUT"].includes(error.code)) {
-        return "The backend could not connect to the SMTP server. Check SMTP_HOST and SMTP_PORT; the hosting provider may block SMTP. If so, configure Brevo email delivery instead.";
+    if (SMTP_CONNECTION_ERROR_CODES.has(error.code)) {
+        return "The backend cannot reach its SMTP server. This host may block outbound SMTP. Configure BREVO_API_KEY and a verified BREVO_FROM sender in Render to send OTP email over HTTPS, or ask the host to allow the configured SMTP port.";
     }
 
     return "The backend could not send the login verification email. Check the configured Brevo or SMTP settings and backend logs, then try again.";
