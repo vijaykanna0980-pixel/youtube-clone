@@ -4,8 +4,6 @@ const geoip = require("geoip-lite");
 
 const DEVICE_COOKIE_NAME = "mytube_trusted_device";
 const MAX_OTP_ATTEMPTS = 5;
-const MAX_OTP_RESENDS = 3;
-const OTP_RESEND_DELAY_MS = 60 * 1000;
 
 const parseUserAgent = (userAgent = "") => {
     const ua = String(userAgent);
@@ -175,8 +173,6 @@ const createTrustedDeviceCookie = (token, maxAge) => [
 module.exports = {
     DEVICE_COOKIE_NAME,
     MAX_OTP_ATTEMPTS,
-    MAX_OTP_RESENDS,
-    OTP_RESEND_DELAY_MS,
     applyAutomaticTheme,
     createOtp,
     createTrustedDeviceCookie,

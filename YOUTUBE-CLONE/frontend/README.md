@@ -173,6 +173,8 @@ with Firebase, including sign-ins from trusted devices. A saved, trusted browser
 session can be restored without asking for the password again. Challenges expire
 after ten minutes, allow five attempts, and successful verification trusts that
 browser for 30 days by default.
+New accounts complete the same email verification before the site opens.
+If initial delivery fails, sign out and sign in again to request a fresh code.
 
 Login verification sends email asynchronously so a slow mail provider does not
 delay the OTP screen. Brevo HTTPS delivery uses `BREVO_API_KEY` and `BREVO_FROM`.

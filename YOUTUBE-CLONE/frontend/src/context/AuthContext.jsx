@@ -40,6 +40,7 @@ export function AuthProvider({ children }) {
     const sessionResultRef = useRef(null);
     const authActionRef = useRef(false);
     const firebaseUserRef = useRef(null);
+    const registrationInProgressRef = useRef(false);
 
     const applyTheme = (nextTheme) => {
         if (!["light", "dark"].includes(nextTheme)) return;
@@ -47,7 +48,10 @@ export function AuthProvider({ children }) {
         applyThemeToDocument(nextTheme);
     };
 
-    const establishSession = async (firebaseUser, { forceEmailOtp = false } = {}) => {
+    const establishSession = async (
+        firebaseUser,
+        { forceEmailOtp = false, isRegistration = registrationInProgressRef.current } = {}
+    ) => {
         if (!forceEmailOtp && sessionResultRef.current?.uid === firebaseUser.uid) {
             return sessionResultRef.current.result;
         }
@@ -79,7 +83,7 @@ export function AuthProvider({ children }) {
 
             if (data.verificationRequired) {
                 setUser(null);
-                setPendingLogin(data);
+                setPendingLogin({ ...data, isRegistration });
                 setSessionStatus("verification_required");
                 sessionResultRef.current = { uid: firebaseUser.uid, result: data };
                 return data;
@@ -88,6 +92,7 @@ export function AuthProvider({ children }) {
             setPendingLogin(null);
             setUser(firebaseUser);
             setSessionStatus("verified");
+            registrationInProgressRef.current = false;
             applyTheme(data.themePreference);
             setThemeSource(data.themePreferenceSource || "automatic");
             sessionResultRef.current = { uid: firebaseUser.uid, result: data };
@@ -122,6 +127,7 @@ export function AuthProvider({ children }) {
             (currentUser) => {
                 if (!currentUser) {
                     firebaseUserRef.current = null;
+                    registrationInProgressRef.current = false;
                     processingRef.current = null;
                     sessionResultRef.current = null;
                     setUser(null);
@@ -164,12 +170,13 @@ export function AuthProvider({ children }) {
         try {
             const result = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
             firebaseUser = result.user;
+            registrationInProgressRef.current = true;
             await updateProfile(firebaseUser, { displayName: normalizedName });
         } finally {
             authActionRef.current = false;
         }
 
-        return establishSession(firebaseUser);
+        return establishSession(firebaseUser, { isRegistration: true });
     };
 
     const login = async (email, password) => {
@@ -177,6 +184,7 @@ export function AuthProvider({ children }) {
 
         sessionResultRef.current = null;
         processingRef.current = null;
+        registrationInProgressRef.current = false;
         authActionRef.current = true;
         try {
             let result;
@@ -225,6 +233,7 @@ export function AuthProvider({ children }) {
         setPendingLogin(null);
         setSecurityError("");
         setSessionStatus("verified");
+        registrationInProgressRef.current = false;
         setUser(firebaseUserRef.current);
         applyTheme(data.themePreference);
         setThemeSource(data.themePreferenceSource || "automatic");
@@ -255,31 +264,6 @@ export function AuthProvider({ children }) {
         return data;
     }, [pendingLogin?.challengeId]);
 
-    const resendLoginOtp = async () => {
-        if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
-            throw new Error("Sign in again to request a verification code.");
-        }
-
-        const token = await firebaseUserRef.current.getIdToken();
-        const response = await apiFetch(`${API}/security/resend`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({ challengeId: pendingLogin.challengeId })
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.message || "Unable to resend verification code");
-        setPendingLogin((current) => ({
-            ...current,
-            expiresAt: data.expiresAt,
-            deliveryStatus: data.deliveryStatus || "pending",
-            deliveryError: ""
-        }));
-        return data;
-    };
-
     const retryLoginVerification = async () => {
         if (!firebaseUserRef.current) return;
         sessionResultRef.current = null;
@@ -309,6 +293,7 @@ export function AuthProvider({ children }) {
 
         await signOut(auth);
         firebaseUserRef.current = null;
+        registrationInProgressRef.current = false;
         setUser(null);
         setPendingLogin(null);
         setSecurityError("");
@@ -331,7 +316,6 @@ export function AuthProvider({ children }) {
                 logout,
                 verifyLoginOtp,
                 checkLoginOtpDelivery,
-                resendLoginOtp,
                 retryLoginVerification,
                 saveThemePreference
             }}

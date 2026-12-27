@@ -11,7 +11,6 @@ function Login() {
         authError,
         checkLoginOtpDelivery,
         verifyLoginOtp,
-        resendLoginOtp,
         retryLoginVerification,
         logout
     } = useAuth();
@@ -30,7 +29,7 @@ function Login() {
             return undefined;
         }
         if (pendingLogin.deliveryStatus === "failed") {
-            setMessage(pendingLogin.deliveryError || "Email delivery failed. Try resending the code.");
+            setMessage(pendingLogin.deliveryError || "Email delivery failed. Sign out and sign in again to restart verification.");
             return undefined;
         }
 
@@ -43,7 +42,7 @@ function Login() {
                 if (result.deliveryStatus === "sent") {
                     setMessage(`A verification code was sent to ${pendingLogin.maskedEmail || "your registered email"}.`);
                 } else if (result.deliveryStatus === "failed") {
-                    setMessage(result.deliveryError || "Email delivery failed. Try resending the code.");
+                    setMessage(result.deliveryError || "Email delivery failed. Sign out and sign in again to restart verification.");
                 } else {
                     timer = window.setTimeout(checkDelivery, 1500);
                 }
@@ -106,19 +105,6 @@ function Login() {
         }
     };
 
-    const handleResend = async () => {
-        setBusy(true);
-        setMessage("");
-        try {
-            await resendLoginOtp();
-            setMessage("Sending a new verification code...");
-        } catch (error) {
-            setMessage(error.message);
-        } finally {
-            setBusy(false);
-        }
-    };
-
     const handleRetry = async () => {
         setBusy(true);
         setMessage("");
@@ -147,13 +133,13 @@ function Login() {
     if (pendingLogin || sessionStatus === "verification_required") {
         return (
             <section className="security-auth-card">
-                <h1>Verify this login</h1>
+                <h1>{pendingLogin?.isRegistration ? "Verify your account" : "Verify this login"}</h1>
                 <p>
                     {pendingLogin?.deliveryStatus === "pending"
                         ? `Sending a six-digit code to ${pendingLogin.maskedEmail || "your registered email"}...`
                         : pendingLogin?.deliveryStatus === "failed"
-                            ? "We couldn't deliver the code. Review the delivery message below or try resending."
-                            : `Enter the six-digit code sent to ${pendingLogin?.maskedEmail || "your registered email"} to finish signing in.`}
+                            ? "We couldn't deliver the code. Review the delivery message below. Sign out, then sign in again to restart verification."
+                            : `Enter the six-digit code sent to ${pendingLogin?.maskedEmail || "your registered email"} to ${pendingLogin?.isRegistration ? "finish creating your account" : "finish signing in"}.`}
                 </p>
                 <form onSubmit={handleVerify} className="security-otp-form">
                     <label htmlFor="login-otp">Email verification code</label>
@@ -168,12 +154,13 @@ function Login() {
                         required
                     />
                     <button className="primary-btn" type="submit" disabled={busy || code.length !== 6}>
-                        {busy ? "Verifying..." : "Verify and sign in"}
+                        {busy
+                            ? "Verifying..."
+                            : pendingLogin?.isRegistration
+                                ? "Verify and create account"
+                                : "Verify and sign in"}
                     </button>
                 </form>
-                <button className="security-link-button" type="button" onClick={handleResend} disabled={busy}>
-                    Resend code
-                </button>
                 <button className="security-link-button" type="button" onClick={handleLogout} disabled={busy}>
                     Cancel and sign out
                 </button>

@@ -16,8 +16,6 @@ const {
 const {
     DEVICE_COOKIE_NAME,
     MAX_OTP_ATTEMPTS,
-    MAX_OTP_RESENDS,
-    OTP_RESEND_DELAY_MS,
     applyAutomaticTheme,
     createOtp,
     createTrustedDeviceCookie,
@@ -664,67 +662,6 @@ const verifyLoginOtp = async (req, res) => {
     }
 };
 
-const resendLoginOtp = async (req, res) => {
-    const { challengeId } = req.body || {};
-    if (!mongoose.isValidObjectId(challengeId)) {
-        return res.status(400).json({ message: "Invalid verification request" });
-    }
-
-    try {
-        const challenge = await LoginChallenge.findOne({
-            _id: challengeId,
-            firebaseUid: req.user.uid,
-            usedAt: null,
-            expiresAt: { $gt: new Date() }
-        });
-        if (!challenge) {
-            return res.status(400).json({ message: "This verification request expired. Sign in again." });
-        }
-        if (challenge.method !== "email") {
-            return res.status(400).json({ message: "Authenticator codes cannot be resent." });
-        }
-        if (challenge.resendCount >= MAX_OTP_RESENDS) {
-            return res.status(429).json({ message: "No more codes can be sent for this login. Sign in again." });
-        }
-        const retryAfter = challenge.lastSentAt.getTime() + OTP_RESEND_DELAY_MS - Date.now();
-        if (challenge.deliveryStatus !== "failed" && retryAfter > 0) {
-            return res.status(429).json({
-                message: `Wait ${Math.ceil(retryAfter / 1000)} seconds before requesting another code.`
-            });
-        }
-
-        const user = await User.findOne({ firebaseUid: req.user.uid })
-            .select("+trustedDevices.tokenHash");
-        if (!user) return res.status(404).json({ message: "User profile not found" });
-        const otp = createOtp();
-        const otpSalt = crypto.randomBytes(16).toString("hex");
-        const now = new Date();
-        const expiryMinutes = getOtpExpiryMinutes();
-        challenge.otpSalt = otpSalt;
-        challenge.otpHash = hashOtp(otp, otpSalt);
-        challenge.attempts = 0;
-        challenge.resendCount += 1;
-        challenge.lastSentAt = now;
-        challenge.expiresAt = new Date(now.getTime() + expiryMinutes * 60 * 1000);
-        challenge.deliveryStatus = "pending";
-        challenge.deliveryError = "";
-        await challenge.save();
-        await LoginEvent.updateOne(
-            { _id: challenge.loginEventId, firebaseUid: req.user.uid },
-            { $set: { status: "otp_delivery_pending", failureReason: "" } }
-        );
-        queueLoginOtpDelivery(challenge, user, otp, expiryMinutes);
-
-        return res.json({
-            expiresAt: challenge.expiresAt,
-            deliveryStatus: "pending"
-        });
-    } catch (error) {
-        console.error("Unable to resend login verification:", error);
-        return res.status(500).json({ message: "Unable to resend the verification code" });
-    }
-};
-
 const recordFailedPasswordLogin = async (req, res) => {
     const email = String(req.body?.email || "").trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
@@ -876,7 +813,6 @@ module.exports = {
     getLoginOtpDeliveryStatus,
     getSecurityHistory,
     recordFailedPasswordLogin,
-    resendLoginOtp,
     revokeTrustedDevice,
     sendOtpEmail,
     startLogin,
