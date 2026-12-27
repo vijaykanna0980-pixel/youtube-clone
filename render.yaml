@@ -10,7 +10,7 @@ services:
       - key: MONGO_URI
         sync: false
       - key: FRONTEND_ORIGIN
-        sync: false
+        value: https://youtube-clone-11.onrender.com
       - key: FIREBASE_SERVICE_ACCOUNT_JSON
         sync: false
       - key: MEDIA_ACCESS_SECRET

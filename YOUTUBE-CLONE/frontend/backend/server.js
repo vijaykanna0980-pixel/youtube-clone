@@ -29,7 +29,10 @@ const normalizeOrigin = (origin) => {
     }
 };
 
-const frontendOrigins = (process.env.FRONTEND_ORIGIN || "http://localhost:5173")
+const defaultFrontendOrigin = process.env.NODE_ENV === "production"
+    ? "https://youtube-clone-11.onrender.com"
+    : "http://localhost:5173";
+const frontendOrigins = (process.env.FRONTEND_ORIGIN || defaultFrontendOrigin)
     .split(",")
     .map(normalizeOrigin)
     .filter(Boolean);
