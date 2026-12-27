@@ -173,20 +173,54 @@ const runMiddlewareTests = async () => {
 const originalFetch = global.fetch;
 const originalResendFrom = process.env.RESEND_FROM;
 const originalApiKey = process.env.RESEND_API_KEY;
+const mailEnvironmentKeys = [
+    "BREVO_API_KEY",
+    "BREVO_FROM",
+    "SMTP_HOST",
+    "SMTP_PORT",
+    "SMTP_USER",
+    "SMTP_PASS",
+    "SMTP_FROM"
+];
 const smtpEnvironment = Object.fromEntries(
-    ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"]
-        .map((key) => [key, process.env[key]])
+    mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 const originalCreateTransport = nodemailer.createTransport;
 let resendRequest;
+let brevoRequest;
 let smtpMessage;
 process.env.RESEND_API_KEY = "test-api-key";
 process.env.RESEND_FROM = "PlayTime <login@example.com>";
-global.fetch = async (url, options) => {
-    resendRequest = { url, options };
+const successfulEmailFetch = async (url, options) => {
+    if (url === "https://api.brevo.com/v3/smtp/email") brevoRequest = { url, options };
+    else resendRequest = { url, options };
     return { ok: true, status: 200 };
 };
+global.fetch = successfulEmailFetch;
 try {
+    process.env.BREVO_API_KEY = "test-brevo-key";
+    process.env.BREVO_FROM = "PlayTime <verified@example.com>";
+    await sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10);
+    assert.equal(brevoRequest.url, "https://api.brevo.com/v3/smtp/email");
+    assert.equal(brevoRequest.options.headers["api-key"], "test-brevo-key");
+    const brevoPayload = JSON.parse(brevoRequest.options.body);
+    assert.deepEqual(brevoPayload.sender, { name: "PlayTime", email: "verified@example.com" });
+    assert.deepEqual(brevoPayload.to, [{ email: "user@example.com", name: "User" }]);
+    assert.match(brevoPayload.textContent, /123456/);
+    global.fetch = async () => ({ ok: false, status: 401 });
+    await assert.rejects(
+        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
+        { code: "BREVO_AUTH_FAILED" }
+    );
+    assert.match(getEmailDeliveryErrorMessage({ code: "BREVO_AUTH_FAILED" }), /BREVO_API_KEY/);
+    global.fetch = async () => ({ ok: false, status: 400 });
+    await assert.rejects(
+        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
+        { code: "BREVO_SENDER_REJECTED" }
+    );
+    delete process.env.BREVO_API_KEY;
+    global.fetch = successfulEmailFetch;
+
     process.env.SMTP_HOST = "smtp.gmail.com";
     process.env.SMTP_PORT = "587";
     process.env.SMTP_USER = "sender@gmail.com";
@@ -237,7 +271,7 @@ try {
     else process.env.RESEND_API_KEY = originalApiKey;
 }
 
-const originalStartUserFindOne = User.findOne;
+const originalStartUserFindOneAndUpdate = User.findOneAndUpdate;
 const originalStartCountDocuments = LoginEvent.countDocuments;
 const originalEventCreate = LoginEvent.create;
 const originalEventUpdateOne = LoginEvent.updateOne;
@@ -245,13 +279,15 @@ const originalChallengeDeleteMany = LoginChallenge.deleteMany;
 const originalChallengeCreate = LoginChallenge.create;
 const originalStartCreateTransport = nodemailer.createTransport;
 const startSmtpEnvironment = Object.fromEntries(
-    ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM"]
-        .map((key) => [key, process.env[key]])
+    mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 const startResendApiKey = process.env.RESEND_API_KEY;
+const startBrevoApiKey = process.env.BREVO_API_KEY;
+const startBrevoFrom = process.env.BREVO_FROM;
 let sentLoginEmail;
 let createdChallenge;
 let updatedLoginEvent;
+let synchronizedProfile;
 const startUser = {
     firebaseUid: "email-otp-user",
     email: "registered@example.com",
@@ -261,7 +297,10 @@ const startUser = {
     themePreference: "dark",
     themePreferenceSource: "automatic"
 };
-User.findOne = () => ({ select: async () => startUser });
+User.findOneAndUpdate = (filter, update, options) => {
+    synchronizedProfile = { filter, update, options };
+    return { select: async () => startUser };
+};
 LoginEvent.countDocuments = async () => 0;
 LoginEvent.create = async (event) => ({ ...event, _id: "email-otp-login-event" });
 LoginEvent.updateOne = async (filter, update) => {
@@ -278,6 +317,8 @@ process.env.SMTP_USER = "sender@gmail.com";
 process.env.SMTP_PASS = "test-app-password";
 process.env.SMTP_FROM = "sender@gmail.com";
 process.env.RESEND_API_KEY = "ignored-resend-key";
+delete process.env.BREVO_API_KEY;
+delete process.env.BREVO_FROM;
 nodemailer.createTransport = () => ({
     sendMail: async (message) => { sentLoginEmail = message; }
 });
@@ -295,7 +336,8 @@ const loginResponse = {
 try {
     await startLogin(
         {
-            user: { uid: startUser.firebaseUid },
+            user: { uid: startUser.firebaseUid, email: startUser.email },
+            body: { name: startUser.name, profileImage: "https://example.com/avatar.png" },
             ip: "127.0.0.1",
             headers: { "user-agent": "Mozilla/5.0 Chrome/131.0.0.0" }
         },
@@ -304,6 +346,10 @@ try {
     assert.equal(loginResponse.statusCode, 202);
     assert.equal(loginResponse.payload.verificationMethod, "email");
     assert.equal(loginResponse.payload.maskedEmail, "r*********@example.com");
+    assert.equal(synchronizedProfile.filter.firebaseUid, startUser.firebaseUid);
+    assert.equal(synchronizedProfile.update.$set.email, startUser.email);
+    assert.equal(synchronizedProfile.update.$set.profileImage, "https://example.com/avatar.png");
+    assert.equal(synchronizedProfile.options.upsert, true);
     assert.equal(sentLoginEmail.to, startUser.email);
     const emailedOtp = sentLoginEmail.text.match(/\b\d{6}\b/)?.[0];
     assert.ok(emailedOtp);
@@ -314,7 +360,7 @@ try {
     );
     assert.equal(updatedLoginEvent.update.$set.status, "otp_required");
 } finally {
-    User.findOne = originalStartUserFindOne;
+    User.findOneAndUpdate = originalStartUserFindOneAndUpdate;
     LoginEvent.countDocuments = originalStartCountDocuments;
     LoginEvent.create = originalEventCreate;
     LoginEvent.updateOne = originalEventUpdateOne;
@@ -327,6 +373,10 @@ try {
     }
     if (startResendApiKey === undefined) delete process.env.RESEND_API_KEY;
     else process.env.RESEND_API_KEY = startResendApiKey;
+    if (startBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
+    else process.env.BREVO_API_KEY = startBrevoApiKey;
+    if (startBrevoFrom === undefined) delete process.env.BREVO_FROM;
+    else process.env.BREVO_FROM = startBrevoFrom;
 }
 
 const originalCountDocuments = LoginEvent.countDocuments;

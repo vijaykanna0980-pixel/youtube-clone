@@ -173,17 +173,19 @@ accounts and untrusted devices receive a six-digit code at the email address
 registered with Firebase. Challenges expire after ten minutes, allow five
 attempts, and successful verification trusts that browser for 30 days by default.
 
-Login verification uses SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`,
-and `SMTP_FROM`). If SMTP is not fully configured, the backend can use Resend
-with `RESEND_API_KEY` and `RESEND_FROM`; Resend requires a verified sender
-domain to deliver to arbitrary user addresses. Set the SMTP values in the
-backend service's Render environment; the sender address must be authorized by
-the email provider. For Gmail SMTP use
+Login verification uses Brevo's HTTPS transactional email API when
+`BREVO_API_KEY` and `BREVO_FROM` are configured. Verify the sender address in
+Brevo and set `BREVO_FROM` to that exact address; put the API key only in the
+backend's Render environment. This avoids SMTP connectivity restrictions on
+some hosting plans. If Brevo is not configured, the backend can use SMTP
+(`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, and `SMTP_FROM`), then
+Resend (`RESEND_API_KEY` and `RESEND_FROM`). Resend requires a verified sender
+domain to deliver to arbitrary user addresses. For Gmail SMTP use
 `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail address for both
 `SMTP_USER` and `SMTP_FROM`, and a Google App Password for `SMTP_PASS` (not the
 regular account password). Enable 2-Step Verification before creating an App
 Password in the Google Account security settings. Never commit or share the
-app password. SMTP is preferred when both SMTP and Resend are configured.
+app password.
 The security settings page at `/profile/security` shows recent login events,
 approximate IP-based location, and trusted devices, and lets the user revoke
 devices. Device trust is stored in an HTTP-only cookie and can be removed from

@@ -46,27 +46,6 @@ export function AuthProvider({ children }) {
         applyThemeToDocument(nextTheme);
     };
 
-    const syncUserProfile = async (firebaseUser) => {
-        const token = await firebaseUser.getIdToken();
-        const response = await apiFetch(`${API}/profile`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({
-                name: firebaseUser.displayName || "User",
-                profileImage: firebaseUser.photoURL || ""
-            })
-        });
-
-        if (!response.ok) {
-            throw new Error("Could not save user profile");
-        }
-
-        return response.json();
-    };
-
     const establishSession = async (firebaseUser) => {
         if (sessionResultRef.current?.uid === firebaseUser.uid) {
             return sessionResultRef.current.result;
@@ -81,7 +60,6 @@ export function AuthProvider({ children }) {
         firebaseUserRef.current = firebaseUser;
 
         const promise = (async () => {
-            await syncUserProfile(firebaseUser);
             const token = await firebaseUser.getIdToken();
             const response = await apiFetch(`${API}/security/login`, {
                 method: "POST",
@@ -89,7 +67,10 @@ export function AuthProvider({ children }) {
                     "Content-Type": "application/json",
                     Authorization: `Bearer ${token}`
                 },
-                body: JSON.stringify({})
+                body: JSON.stringify({
+                    name: firebaseUser.displayName || "User",
+                    profileImage: firebaseUser.photoURL || ""
+                })
             });
             const data = await response.json();
             if (!response.ok) throw new Error(data.message || "Unable to verify this login");

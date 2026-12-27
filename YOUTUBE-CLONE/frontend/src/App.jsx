@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BrowserRouter, HashRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import "./App.css";
 
@@ -68,6 +68,17 @@ function AppLayout() {
     const isWatchRoute = location.pathname.startsWith("/watch/");
     const [searchQuery, setSearchQuery] = useState("");
     const [sidebarOpen, setSidebarOpen] = useState(false);
+    const [slowSecurityCheck, setSlowSecurityCheck] = useState(false);
+
+    useEffect(() => {
+        if (!loading) {
+            setSlowSecurityCheck(false);
+            return undefined;
+        }
+
+        const timer = window.setTimeout(() => setSlowSecurityCheck(true), 8000);
+        return () => window.clearTimeout(timer);
+    }, [loading]);
 
     const handleSearch = (event) => {
         event.preventDefault();
@@ -93,7 +104,13 @@ function AppLayout() {
     ];
 
     if (loading) {
-        return <div className="app-loading" role="status">Checking your account security...</div>;
+        return (
+            <div className="app-loading" role="status">
+                {slowSecurityCheck
+                    ? "The server may be waking from idle. Your account remains protected while we check."
+                    : "Checking your account security..."}
+            </div>
+        );
     }
 
     if (

@@ -47,9 +47,27 @@ const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
 
 const getEmailDeliveryErrorMessage = (error) => {
     if (error.code === "LOGIN_EMAIL_NOT_CONFIGURED") {
-        return process.env.RESEND_API_KEY?.trim()
-            ? "Login verification email is not configured. Set RESEND_FROM to a sender address verified with Resend."
-            : "Login verification email is not configured. Set SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM in backend/.env, then restart the backend.";
+        return "Login email is not configured. Set BREVO_API_KEY and BREVO_FROM for HTTPS delivery, or configure SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, and SMTP_FROM.";
+    }
+
+    if (error.code === "BREVO_SENDER_MISSING") {
+        return "Set BREVO_FROM to a sender address verified in your Brevo account.";
+    }
+
+    if (error.code === "BREVO_AUTH_FAILED") {
+        return "Brevo rejected BREVO_API_KEY. Check the API key in the backend environment.";
+    }
+
+    if (error.code === "BREVO_SENDER_REJECTED") {
+        return "Brevo rejected the sender. Verify the sender address in Brevo and set BREVO_FROM to that exact address.";
+    }
+
+    if (["BREVO_NETWORK_ERROR", "BREVO_TIMEOUT"].includes(error.code)) {
+        return "The backend could not reach Brevo over HTTPS. Check outbound HTTPS access and the Brevo service status.";
+    }
+
+    if (error.code === "BREVO_REQUEST_FAILED") {
+        return "Brevo could not accept the verification email. Check the sender verification and Brevo account limits.";
     }
 
     if (error.code === "RESEND_AUTH_FAILED") {
@@ -110,6 +128,59 @@ const hasSmtpConfiguration = () => {
     return Boolean(SMTP_HOST && SMTP_USER && SMTP_PASS && SMTP_FROM);
 };
 
+const sendWithBrevo = async ({ user, subject, text, html }) => {
+    const apiKey = process.env.BREVO_API_KEY?.trim();
+    if (!apiKey) return false;
+
+    const configuredSender = process.env.BREVO_FROM?.trim();
+    if (!configuredSender) {
+        const error = new Error("BREVO_FROM is required when Brevo is enabled");
+        error.code = "BREVO_SENDER_MISSING";
+        throw error;
+    }
+
+    const senderMatch = configuredSender.match(/^(.*?)\s*<([^<>]+)>$/);
+    const sender = senderMatch
+        ? { name: senderMatch[1].replace(/^["']|["']$/g, "").trim(), email: senderMatch[2].trim() }
+        : { email: configuredSender };
+
+    let response;
+    try {
+        response = await fetch("https://api.brevo.com/v3/smtp/email", {
+            method: "POST",
+            headers: {
+                "api-key": apiKey,
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                sender,
+                to: [{ email: user.email, name: user.name }],
+                subject,
+                textContent: text,
+                htmlContent: html
+            }),
+            signal: AbortSignal.timeout(15000)
+        });
+    } catch (cause) {
+        const error = new Error("Brevo email request failed", { cause });
+        error.code = cause.name === "TimeoutError" || cause.name === "AbortError"
+            ? "BREVO_TIMEOUT"
+            : "BREVO_NETWORK_ERROR";
+        throw error;
+    }
+
+    if (!response.ok) {
+        const error = new Error(`Brevo rejected the verification email with HTTP ${response.status}`);
+        error.code = response.status === 401
+            ? "BREVO_AUTH_FAILED"
+            : [400, 403].includes(response.status)
+                ? "BREVO_SENDER_REJECTED"
+                : "BREVO_REQUEST_FAILED";
+        throw error;
+    }
+    return true;
+};
+
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character) => ({
     "&": "&amp;",
     "<": "&lt;",
@@ -125,6 +196,8 @@ const sendOtpEmail = async (user, otp, expiryMinutes) => {
             <p>Your PlayTime login verification code is:</p>
             <p style="font-size:24px;font-weight:bold;letter-spacing:5px">${otp}</p>
             <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`;
+    if (await sendWithBrevo({ user, subject, text, html })) return;
+
     if (hasSmtpConfiguration()) {
         const { from, transporter } = getMailer();
         await transporter.sendMail({ from, to: user.email, subject, text, html });
@@ -239,9 +312,31 @@ const setTrustedDevice = async (res, user, metadata, previousToken, now) => {
 
 const startLogin = async (req, res) => {
     try {
-        const user = await User.findOne({ firebaseUid: req.user.uid })
+        const email = String(req.user.email || "").trim().toLowerCase();
+        if (!email) {
+            return res.status(400).json({ message: "A registered email is required for login verification" });
+        }
+        const name = String(req.body?.name || req.user.name || "User").trim() || "User";
+        const profileImage = typeof req.body?.profileImage === "string"
+            ? req.body.profileImage
+            : req.user.picture || "";
+        const user = await User.findOneAndUpdate(
+            { firebaseUid: req.user.uid },
+            {
+                $set: {
+                    name,
+                    email,
+                    profileImage
+                }
+            },
+            {
+                returnDocument: "after",
+                upsert: true,
+                runValidators: true,
+                setDefaultsOnInsert: true
+            }
+        )
             .select("+trustedDevices.tokenHash");
-        if (!user) return res.status(404).json({ message: "User profile not found" });
 
         const now = new Date();
         const metadata = getLoginMetadata(req);
