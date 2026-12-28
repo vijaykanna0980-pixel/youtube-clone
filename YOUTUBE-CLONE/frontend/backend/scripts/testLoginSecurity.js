@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
 const nodemailer = require("nodemailer");
+const { getAuth } = require("firebase-admin/auth");
+const firebaseAdminApp = require("../config/firebaseAdmin");
 const {
     DEVICE_COOKIE_NAME,
     applyAutomaticTheme,
@@ -20,6 +22,7 @@ const {
     countRecentLoginCodes,
     getEmailDeliveryErrorMessage,
     resendLoginOtp,
+    sendFirebaseEmailLink,
     sendOtpEmail,
     startLogin,
     verifyLoginOtp
@@ -38,7 +41,8 @@ const gmailEnvironmentKeys = [
     "GMAIL_CLIENT_ID",
     "GMAIL_CLIENT_SECRET",
     "GMAIL_REFRESH_TOKEN",
-    "GMAIL_FROM"
+    "GMAIL_FROM",
+    "FRONTEND_ORIGIN"
 ];
 const originalGmailEnvironment = Object.fromEntries(
     gmailEnvironmentKeys.map((key) => [key, process.env[key]])
@@ -230,6 +234,24 @@ global.fetch = async (url, options) => {
 };
 try {
     for (const key of gmailEnvironmentKeys) delete process.env[key];
+    const unconfiguredLinkResponse = {
+        statusCode: 200,
+        status(code) {
+            this.statusCode = code;
+            return this;
+        },
+        json(payload) {
+            this.payload = payload;
+            return this;
+        }
+    };
+    await sendFirebaseEmailLink(
+        { body: { email: "unconfigured@example.com" }, ip: "127.0.0.8", headers: {} },
+        unconfiguredLinkResponse
+    );
+    assert.equal(unconfiguredLinkResponse.statusCode, 503);
+    assert.match(unconfiguredLinkResponse.payload.message, /GMAIL_CLIENT_ID.*GMAIL_FROM/);
+
     process.env.SMTP_HOST = "smtp.gmail.com";
     process.env.SMTP_PORT = "587";
     process.env.SMTP_USER = "sender@gmail.com";
@@ -335,6 +357,80 @@ try {
         Buffer.from(htmlBody.replace(/\s/g, ""), "base64").toString("utf8"),
         /<p>Hello &lt;User&gt;,<\/p>/
     );
+
+    process.env.FRONTEND_ORIGIN = "https://youtube-clone-11.onrender.com";
+    const adminAuth = getAuth(firebaseAdminApp);
+    const originalGenerateSignInWithEmailLink = adminAuth.generateSignInWithEmailLink;
+    let generatedFirebaseLink;
+    adminAuth.generateSignInWithEmailLink = async (email, settings) => {
+        generatedFirebaseLink = { email, settings };
+        return "https://firebase.example.com/sign-in?oobCode=test-link-code";
+    };
+    const emailLinkResponse = {
+        statusCode: 200,
+        status(code) {
+            this.statusCode = code;
+            return this;
+        },
+        json(payload) {
+            this.payload = payload;
+            return this;
+        }
+    };
+    try {
+        await sendFirebaseEmailLink(
+            {
+                body: { email: "  New.User@Example.com " },
+                ip: "127.0.0.9",
+                headers: { "user-agent": "Test Browser" }
+            },
+            emailLinkResponse
+        );
+        assert.equal(emailLinkResponse.statusCode, 202);
+        assert.equal(generatedFirebaseLink.email, "new.user@example.com");
+        assert.deepEqual(generatedFirebaseLink.settings, {
+            url: "https://youtube-clone-11.onrender.com",
+            handleCodeInApp: true
+        });
+        const sentLinkMessage = JSON.parse(gmailRequests.at(-1).options.body);
+        const rawSentLinkMessage = Buffer.from(sentLinkMessage.raw, "base64url").toString("utf8");
+        const sentLinkTextBody = rawSentLinkMessage.match(
+            /Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n--gmail-otp-/
+        )?.[1];
+        assert.match(
+            Buffer.from(sentLinkTextBody.replace(/\s/g, ""), "base64").toString("utf8"),
+            /https:\/\/firebase\.example\.com\/sign-in\?oobCode=test-link-code/
+        );
+
+        for (let request = 1; request < 5; request += 1) {
+            const repeatedResponse = { ...emailLinkResponse, statusCode: 200, payload: undefined };
+            await sendFirebaseEmailLink(
+                {
+                    body: { email: "new.user@example.com" },
+                    ip: "127.0.0.9",
+                    headers: { "user-agent": "Test Browser" }
+                },
+                repeatedResponse
+            );
+            assert.equal(repeatedResponse.statusCode, 202);
+        }
+        const limitedEmailLinkResponse = {
+            ...emailLinkResponse,
+            statusCode: 200,
+            payload: undefined
+        };
+        await sendFirebaseEmailLink(
+            {
+                body: { email: "new.user@example.com" },
+                ip: "127.0.0.9",
+                headers: { "user-agent": "Test Browser" }
+            },
+            limitedEmailLinkResponse
+        );
+        assert.equal(limitedEmailLinkResponse.statusCode, 429);
+    } finally {
+        adminAuth.generateSignInWithEmailLink = originalGenerateSignInWithEmailLink;
+    }
 
     global.fetch = async () => ({ ok: false, status: 403 });
     await assert.rejects(

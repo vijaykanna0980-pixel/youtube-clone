@@ -1,6 +1,8 @@
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const mongoose = require("mongoose");
+const { getAuth } = require("firebase-admin/auth");
+const firebaseAdminApp = require("../config/firebaseAdmin");
 const LoginChallenge = require("../models/LoginChallenge");
 const LoginEvent = require("../models/LoginEvent");
 const User = require("../models/user");
@@ -38,9 +40,12 @@ const FAILED_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_CODES_PER_HOUR = 5;
 const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
 const EMAIL_AUTH_MAX_AGE_MS = 60 * 60 * 1000;
+const EMAIL_LINK_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
+const EMAIL_LINK_MAX_PER_RECIPIENT_PER_DAY = 5;
 let gmailAccessToken = "";
 let gmailAccessTokenExpiresAt = 0;
 let gmailTokenRequest = null;
+const emailLinkRequests = new Map();
 const SMTP_CONNECTION_ERROR_CODES = new Set([
     "ETIMEDOUT",
     "ECONNECTION",
@@ -58,6 +63,104 @@ const LOGIN_CODE_EVENT_STATUSES = [
     "otp_delivery_failed",
     "authenticator_required"
 ];
+
+const checkEmailLinkRateLimit = (key, limit, now) => {
+    const recentRequests = (emailLinkRequests.get(key) || [])
+        .filter((timestamp) => now - timestamp < EMAIL_LINK_RATE_WINDOW_MS);
+    emailLinkRequests.set(key, recentRequests);
+    if (recentRequests.length >= limit) {
+        return {
+            allowed: false,
+            retryAfterSeconds: Math.max(
+                1,
+                Math.ceil((recentRequests[0] + EMAIL_LINK_RATE_WINDOW_MS - now) / 1000)
+            )
+        };
+    }
+    return { allowed: true, recentRequests };
+};
+
+const sendFirebaseEmailLink = async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!isValidEmailAddress(email)) {
+        return res.status(400).json({ message: "Enter a valid email address." });
+    }
+
+    try {
+        if (!getGmailApiConfig()) {
+            const error = new Error("Gmail API delivery is not configured");
+            error.code = "GMAIL_API_NOT_CONFIGURED";
+            error.missingConfiguration = [
+                "GMAIL_CLIENT_ID",
+                "GMAIL_CLIENT_SECRET",
+                "GMAIL_REFRESH_TOKEN",
+                "GMAIL_FROM"
+            ];
+            throw error;
+        }
+    } catch (error) {
+        console.error("Firebase sign-in link delivery is not configured:", error.code || error.message);
+        return res.status(503).json({ message: getEmailDeliveryErrorMessage(error) });
+    }
+
+    const now = Date.now();
+    const key = `email:${hashSecret(email)}`;
+    const rateLimit = checkEmailLinkRateLimit(
+        key,
+        EMAIL_LINK_MAX_PER_RECIPIENT_PER_DAY,
+        now
+    );
+    if (!rateLimit.allowed) {
+        return res.status(429).json({
+            message: `Too many sign-in links requested. Try again in ${Math.ceil(rateLimit.retryAfterSeconds / 3600)} hour(s).`
+        });
+    }
+    rateLimit.recentRequests.push(now);
+    emailLinkRequests.set(key, rateLimit.recentRequests);
+    if (emailLinkRequests.size > 20000) {
+        for (const [key, timestamps] of emailLinkRequests) {
+            const recentRequests = timestamps.filter(
+                (timestamp) => now - timestamp < EMAIL_LINK_RATE_WINDOW_MS
+            );
+            if (recentRequests.length) emailLinkRequests.set(key, recentRequests);
+            else emailLinkRequests.delete(key);
+        }
+    }
+
+    try {
+        const configuredFrontendOrigin = process.env.FRONTEND_ORIGIN
+            ?.split(",")[0]
+            .trim();
+        const frontendOrigin = new URL(
+            configuredFrontendOrigin || "https://youtube-clone-11.onrender.com"
+        ).origin;
+        const link = await getAuth(firebaseAdminApp).generateSignInWithEmailLink(
+            email,
+            { url: frontendOrigin, handleCodeInApp: true }
+        );
+        const subject = "Your PlayTime sign-in link";
+        const text = `Use this secure link to sign in to PlayTime:\n\n${link}\n\nIf you did not request this link, you can ignore this email.`;
+        const html = `<p>Use this secure link to sign in to PlayTime:</p><p><a href="${escapeHtml(link)}">Sign in to PlayTime</a></p><p>If you did not request this link, you can ignore this email.</p>`;
+        await sendWithGmailApi({
+            user: { email },
+            subject,
+            text,
+            html
+        });
+        return res.status(202).json({
+            message: "If this email can sign in, a link has been sent."
+        });
+    } catch (error) {
+        const deliveryMessage = getEmailDeliveryErrorMessage(error);
+        console.error("Unable to send Firebase sign-in link:", error.code || error.message);
+        const statusCode = error.code === "GMAIL_API_NOT_CONFIGURED" ? 503 : 500;
+        return res.status(statusCode).json({
+            message: error.code === "GMAIL_API_NOT_CONFIGURED"
+                ? deliveryMessage
+                : "Unable to send a sign-in link. Check the Firebase and Gmail API settings."
+        });
+    }
+};
 
 const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
     LoginEvent.countDocuments({
@@ -1120,6 +1223,7 @@ module.exports = {
     recordFailedPasswordLogin,
     resendLoginOtp,
     revokeTrustedDevice,
+    sendFirebaseEmailLink,
     sendOtpEmail,
     startLogin,
     updateThemePreference,

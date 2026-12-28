@@ -9,7 +9,6 @@ import {
 import {
     onAuthStateChanged,
     isSignInWithEmailLink,
-    sendSignInLinkToEmail,
     signInWithEmailLink,
     signOut,
     updateProfile
@@ -53,19 +52,22 @@ export function AuthProvider({ children }) {
     };
 
     const requestEmailLink = async (email, { name = "", isRegistration = false } = {}) => {
-        if (!auth) throw new Error(authConfigurationError);
         const normalizedEmail = String(email || "").trim();
         if (!normalizedEmail) throw new Error("Enter your email address.");
 
-        await sendSignInLinkToEmail(auth, normalizedEmail, {
-            url: window.location.origin,
-            handleCodeInApp: true
+        const response = await apiFetch(`${API}/security/email-link`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ email: normalizedEmail })
         });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.message || "Unable to send a sign-in link.");
+
         window.localStorage.setItem(EMAIL_LINK_EMAIL_KEY, normalizedEmail);
         window.localStorage.setItem(EMAIL_LINK_REGISTRATION_KEY, String(isRegistration));
         if (name) window.localStorage.setItem(EMAIL_LINK_NAME_KEY, name);
         else window.localStorage.removeItem(EMAIL_LINK_NAME_KEY);
-        return { emailLinkSent: true, email: normalizedEmail };
+        return { emailLinkSent: true, email: normalizedEmail, message: data.message };
     };
 
     const establishSession = async (
