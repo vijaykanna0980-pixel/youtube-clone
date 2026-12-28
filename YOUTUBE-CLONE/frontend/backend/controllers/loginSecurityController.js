@@ -539,7 +539,7 @@ const startLogin = async (req, res) => {
         const emailLinkAuthTime = Number(req.user.auth_time) * 1000;
         const hasRecentVerifiedEmailAuth =
             req.user.email_verified === true &&
-            req.user.firebase?.sign_in_provider === "emailLink" &&
+            req.user.firebase?.sign_in_provider === "password" &&
             Number.isFinite(emailLinkAuthTime) &&
             emailLinkAuthTime <= now.getTime() &&
             now.getTime() - emailLinkAuthTime <= EMAIL_AUTH_MAX_AGE_MS;

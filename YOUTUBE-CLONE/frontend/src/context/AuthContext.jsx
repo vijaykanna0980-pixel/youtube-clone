@@ -42,6 +42,7 @@ export function AuthProvider({ children }) {
     const processingRef = useRef(null);
     const sessionResultRef = useRef(null);
     const authActionRef = useRef(false);
+    const emailLinkCompletionRef = useRef(null);
     const firebaseUserRef = useRef(null);
     const registrationInProgressRef = useRef(false);
 
@@ -209,41 +210,52 @@ export function AuthProvider({ children }) {
         }
         const normalizedEmail = String(email || "").trim();
         if (!normalizedEmail) throw new Error("Enter the email address that received the link.");
+        if (emailLinkCompletionRef.current) return emailLinkCompletionRef.current;
 
-        const isRegistration = window.localStorage.getItem(EMAIL_LINK_REGISTRATION_KEY) === "true";
-        const name = window.localStorage.getItem(EMAIL_LINK_NAME_KEY) || "";
-        sessionResultRef.current = null;
-        processingRef.current = null;
-        authActionRef.current = true;
-        setLoading(true);
-        setSecurityError("");
-        try {
-            const result = await signInWithEmailLink(auth, normalizedEmail, window.location.href);
-            if (name && !result.user.displayName) {
-                try {
-                    await updateProfile(result.user, { displayName: name });
-                } catch (error) {
-                    console.error("Could not save the new account display name:", error);
+        const completion = (async () => {
+            const isRegistration = window.localStorage.getItem(EMAIL_LINK_REGISTRATION_KEY) === "true";
+            const name = window.localStorage.getItem(EMAIL_LINK_NAME_KEY) || "";
+            sessionResultRef.current = null;
+            processingRef.current = null;
+            authActionRef.current = true;
+            setLoading(true);
+            setSecurityError("");
+            try {
+                const result = await signInWithEmailLink(auth, normalizedEmail, window.location.href);
+                if (name && !result.user.displayName) {
+                    try {
+                        await updateProfile(result.user, { displayName: name });
+                    } catch (error) {
+                        console.error("Could not save the new account display name:", error);
+                    }
                 }
+                window.localStorage.removeItem(EMAIL_LINK_EMAIL_KEY);
+                window.localStorage.removeItem(EMAIL_LINK_NAME_KEY);
+                window.localStorage.removeItem(EMAIL_LINK_REGISTRATION_KEY);
+                registrationInProgressRef.current = isRegistration;
+                window.history.replaceState(
+                    window.history.state,
+                    "",
+                    `${window.location.pathname}${window.location.hash}`
+                );
+                const resultData = await establishSession(result.user, { isRegistration });
+                authActionRef.current = false;
+                return resultData;
+            } catch (error) {
+                authActionRef.current = false;
+                window.localStorage.removeItem(EMAIL_LINK_EMAIL_KEY);
+                setSecurityError(error.message);
+                setLoading(false);
+                throw error;
             }
-            window.localStorage.removeItem(EMAIL_LINK_EMAIL_KEY);
-            window.localStorage.removeItem(EMAIL_LINK_NAME_KEY);
-            window.localStorage.removeItem(EMAIL_LINK_REGISTRATION_KEY);
-            registrationInProgressRef.current = isRegistration;
-            window.history.replaceState(
-                window.history.state,
-                "",
-                `${window.location.pathname}${window.location.hash}`
-            );
-            const sessionPromise = establishSession(result.user, { isRegistration });
-            authActionRef.current = false;
-            return await sessionPromise;
-        } catch (error) {
-            authActionRef.current = false;
-            window.localStorage.removeItem(EMAIL_LINK_EMAIL_KEY);
-            setSecurityError(error.message);
-            setLoading(false);
-            throw error;
+        })();
+        emailLinkCompletionRef.current = completion;
+        try {
+            return await completion;
+        } finally {
+            if (emailLinkCompletionRef.current === completion) {
+                emailLinkCompletionRef.current = null;
+            }
         }
     };
 

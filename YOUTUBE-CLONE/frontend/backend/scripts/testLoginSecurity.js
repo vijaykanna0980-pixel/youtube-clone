@@ -501,7 +501,7 @@ try {
             ...startRequest.user,
             email_verified: true,
             auth_time: Math.floor(Date.now() / 1000),
-            firebase: { sign_in_provider: "emailLink" }
+            firebase: { sign_in_provider: "password" }
         },
         body: { ...startRequest.body, forceEmailOtp: false }
     };
@@ -523,6 +523,17 @@ try {
     assert.equal(staleLinkResponse.statusCode, 202);
     assert.equal(staleLinkResponse.payload.verificationMethod, "email_link");
     assert.equal(createdChallenge, previousChallenge);
+
+    const externalProviderResponse = { ...loginResponse, statusCode: 200, payload: undefined };
+    await startLogin({
+        ...emailLinkRequest,
+        user: {
+            ...emailLinkRequest.user,
+            firebase: { sign_in_provider: "google.com" }
+        }
+    }, externalProviderResponse);
+    assert.equal(externalProviderResponse.statusCode, 202);
+    assert.equal(externalProviderResponse.payload.verificationMethod, "email_link");
     startUser.trustedDevices = savedTrustedDevices;
 } finally {
     User.findOneAndUpdate = originalStartUserFindOneAndUpdate;
