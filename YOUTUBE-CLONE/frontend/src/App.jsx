@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
 import { BrowserRouter, HashRouter, Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { isSignInWithEmailLink } from "firebase/auth";
 import "./App.css";
 
 import { useAuth } from "./context/AuthContext";
+import { auth } from "./services/firebase";
 import Home from "./pages/Home";
 import Login from "./pages/Login";
 import Register from "./pages/Register";
@@ -221,7 +223,10 @@ function AppLayout() {
                 {sidebarOpen && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
                 <main className="app-content">
                     <Routes>
-                        <Route path="/" element={<Home />} />
+                        <Route
+                            path="/"
+                            element={auth && isSignInWithEmailLink(auth, window.location.href) ? <Login /> : <Home />}
+                        />
                         <Route path="/search" element={<Search />} />
                         <Route path="/upload" element={<Upload />} />
                         <Route path="/studio" element={<AudioStudio />} />

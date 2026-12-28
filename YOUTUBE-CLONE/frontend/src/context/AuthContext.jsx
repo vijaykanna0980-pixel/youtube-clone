@@ -57,7 +57,7 @@ export function AuthProvider({ children }) {
         if (!normalizedEmail) throw new Error("Enter your email address.");
 
         await sendSignInLinkToEmail(auth, normalizedEmail, {
-            url: `${window.location.origin}/login`,
+            url: window.location.origin,
             handleCodeInApp: true
         });
         window.localStorage.setItem(EMAIL_LINK_EMAIL_KEY, normalizedEmail);

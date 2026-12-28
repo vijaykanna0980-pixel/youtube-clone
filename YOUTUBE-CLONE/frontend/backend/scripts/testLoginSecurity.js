@@ -501,7 +501,7 @@ try {
             ...startRequest.user,
             email_verified: true,
             auth_time: Math.floor(Date.now() / 1000),
-            firebase: { sign_in_provider: "password" }
+            firebase: { sign_in_provider: "emailLink" }
         },
         body: { ...startRequest.body, forceEmailOtp: false }
     };
