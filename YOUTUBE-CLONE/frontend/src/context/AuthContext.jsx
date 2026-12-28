@@ -171,12 +171,18 @@ export function AuthProvider({ children }) {
             const result = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
             firebaseUser = result.user;
             registrationInProgressRef.current = true;
-            await updateProfile(firebaseUser, { displayName: normalizedName });
+            try {
+                await updateProfile(firebaseUser, { displayName: normalizedName });
+            } catch (error) {
+                console.error("Could not save the new account display name:", error);
+            }
+            return await establishSession(firebaseUser, {
+                forceEmailOtp: true,
+                isRegistration: true
+            });
         } finally {
             authActionRef.current = false;
         }
-
-        return establishSession(firebaseUser, { isRegistration: true });
     };
 
     const login = async (email, password) => {
