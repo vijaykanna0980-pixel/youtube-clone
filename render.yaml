@@ -17,14 +17,6 @@ services:
         value: 24.24.0
       - key: TOTP_ENCRYPTION_KEY
         generateValue: true
-      - key: GMAIL_CLIENT_ID
-        sync: false
-      - key: GMAIL_CLIENT_SECRET
-        sync: false
-      - key: GMAIL_REFRESH_TOKEN
-        sync: false
-      - key: GMAIL_FROM
-        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

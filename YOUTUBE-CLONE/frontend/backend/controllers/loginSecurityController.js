@@ -1,8 +1,6 @@
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const mongoose = require("mongoose");
-const { getAuth } = require("firebase-admin/auth");
-const firebaseAdminApp = require("../config/firebaseAdmin");
 const LoginChallenge = require("../models/LoginChallenge");
 const LoginEvent = require("../models/LoginEvent");
 const User = require("../models/user");
@@ -40,12 +38,6 @@ const FAILED_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_CODES_PER_HOUR = 5;
 const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
 const EMAIL_AUTH_MAX_AGE_MS = 60 * 60 * 1000;
-const EMAIL_LINK_RATE_WINDOW_MS = 24 * 60 * 60 * 1000;
-const EMAIL_LINK_MAX_PER_RECIPIENT_PER_DAY = 5;
-let gmailAccessToken = "";
-let gmailAccessTokenExpiresAt = 0;
-let gmailTokenRequest = null;
-const emailLinkRequests = new Map();
 const SMTP_CONNECTION_ERROR_CODES = new Set([
     "ETIMEDOUT",
     "ECONNECTION",
@@ -63,104 +55,6 @@ const LOGIN_CODE_EVENT_STATUSES = [
     "otp_delivery_failed",
     "authenticator_required"
 ];
-
-const checkEmailLinkRateLimit = (key, limit, now) => {
-    const recentRequests = (emailLinkRequests.get(key) || [])
-        .filter((timestamp) => now - timestamp < EMAIL_LINK_RATE_WINDOW_MS);
-    emailLinkRequests.set(key, recentRequests);
-    if (recentRequests.length >= limit) {
-        return {
-            allowed: false,
-            retryAfterSeconds: Math.max(
-                1,
-                Math.ceil((recentRequests[0] + EMAIL_LINK_RATE_WINDOW_MS - now) / 1000)
-            )
-        };
-    }
-    return { allowed: true, recentRequests };
-};
-
-const sendFirebaseEmailLink = async (req, res) => {
-    const email = String(req.body?.email || "").trim().toLowerCase();
-    if (!isValidEmailAddress(email)) {
-        return res.status(400).json({ message: "Enter a valid email address." });
-    }
-
-    try {
-        if (!getGmailApiConfig()) {
-            const error = new Error("Gmail API delivery is not configured");
-            error.code = "GMAIL_API_NOT_CONFIGURED";
-            error.missingConfiguration = [
-                "GMAIL_CLIENT_ID",
-                "GMAIL_CLIENT_SECRET",
-                "GMAIL_REFRESH_TOKEN",
-                "GMAIL_FROM"
-            ];
-            throw error;
-        }
-    } catch (error) {
-        console.error("Firebase sign-in link delivery is not configured:", error.code || error.message);
-        return res.status(503).json({ message: getEmailDeliveryErrorMessage(error) });
-    }
-
-    const now = Date.now();
-    const key = `email:${hashSecret(email)}`;
-    const rateLimit = checkEmailLinkRateLimit(
-        key,
-        EMAIL_LINK_MAX_PER_RECIPIENT_PER_DAY,
-        now
-    );
-    if (!rateLimit.allowed) {
-        return res.status(429).json({
-            message: `Too many sign-in links requested. Try again in ${Math.ceil(rateLimit.retryAfterSeconds / 3600)} hour(s).`
-        });
-    }
-    rateLimit.recentRequests.push(now);
-    emailLinkRequests.set(key, rateLimit.recentRequests);
-    if (emailLinkRequests.size > 20000) {
-        for (const [key, timestamps] of emailLinkRequests) {
-            const recentRequests = timestamps.filter(
-                (timestamp) => now - timestamp < EMAIL_LINK_RATE_WINDOW_MS
-            );
-            if (recentRequests.length) emailLinkRequests.set(key, recentRequests);
-            else emailLinkRequests.delete(key);
-        }
-    }
-
-    try {
-        const configuredFrontendOrigin = process.env.FRONTEND_ORIGIN
-            ?.split(",")[0]
-            .trim();
-        const frontendOrigin = new URL(
-            configuredFrontendOrigin || "https://youtube-clone-11.onrender.com"
-        ).origin;
-        const link = await getAuth(firebaseAdminApp).generateSignInWithEmailLink(
-            email,
-            { url: frontendOrigin, handleCodeInApp: true }
-        );
-        const subject = "Your PlayTime sign-in link";
-        const text = `Use this secure link to sign in to PlayTime:\n\n${link}\n\nIf you did not request this link, you can ignore this email.`;
-        const html = `<p>Use this secure link to sign in to PlayTime:</p><p><a href="${escapeHtml(link)}">Sign in to PlayTime</a></p><p>If you did not request this link, you can ignore this email.</p>`;
-        await sendWithGmailApi({
-            user: { email },
-            subject,
-            text,
-            html
-        });
-        return res.status(202).json({
-            message: "If this email can sign in, a link has been sent."
-        });
-    } catch (error) {
-        const deliveryMessage = getEmailDeliveryErrorMessage(error);
-        console.error("Unable to send Firebase sign-in link:", error.code || error.message);
-        const statusCode = error.code === "GMAIL_API_NOT_CONFIGURED" ? 503 : 500;
-        return res.status(statusCode).json({
-            message: error.code === "GMAIL_API_NOT_CONFIGURED"
-                ? deliveryMessage
-                : "Unable to send a sign-in link. Check the Firebase and Gmail API settings."
-        });
-    }
-};
 
 const countRecentLoginCodes = (firebaseUid, now = new Date()) =>
     LoginEvent.countDocuments({
@@ -183,32 +77,8 @@ const getLoginCodeRetryAfterSeconds = async (firebaseUid, now = new Date()) => {
 };
 
 const getEmailDeliveryErrorMessage = (error) => {
-    if (error.code === "GMAIL_API_NOT_CONFIGURED") {
-        return `Gmail API is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}.`;
-    }
-
     if (error.code === "SMTP_EMAIL_NOT_CONFIGURED") {
-        return `SMTP fallback is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}. Configure Gmail API OAuth credentials instead if the host blocks SMTP.`;
-    }
-
-    if (error.code === "GMAIL_OAUTH_FAILED") {
-        return "Google rejected the Gmail OAuth credentials. Check the client ID, client secret, refresh token, and gmail.send permission.";
-    }
-
-    if (error.code === "GMAIL_API_AUTH_FAILED" || error.code === "GMAIL_API_FORBIDDEN") {
-        return "Gmail API denied the send request. Re-authorize the Gmail account with the gmail.send permission and check its sending limits.";
-    }
-
-    if (error.code === "GMAIL_INVALID_ADDRESS") {
-        return "GMAIL_FROM and the registered recipient email must be valid email addresses without line breaks.";
-    }
-
-    if (["GMAIL_NETWORK_ERROR", "GMAIL_TIMEOUT"].includes(error.code)) {
-        return "The backend could not reach Google's Gmail API over HTTPS. Check outbound HTTPS access and Google API status.";
-    }
-
-    if (error.code === "GMAIL_API_REQUEST_FAILED") {
-        return "Gmail did not accept the verification email. Check the Gmail account, OAuth permission, and sending limits.";
+        return `SMTP email delivery is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}.`;
     }
 
     if (error.code === "EAUTH" || error.responseCode === 535) {
@@ -219,10 +89,10 @@ const getEmailDeliveryErrorMessage = (error) => {
     }
 
     if (SMTP_CONNECTION_ERROR_CODES.has(error.code)) {
-        return "The backend cannot reach its SMTP server. This host may block outbound SMTP. Configure Gmail API OAuth credentials in Render to send OTP email over HTTPS.";
+        return "The backend cannot reach its SMTP server. This host may block outbound SMTP; use Firebase email-link sign-in for sign-in verification.";
     }
 
-    return "The backend could not send the login verification email. Check the Gmail API or SMTP settings and backend logs, then try again.";
+    return "The backend could not send the login verification email. Check the SMTP settings and backend logs, then try again.";
 };
 
 const getMailer = () => {
@@ -269,193 +139,6 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
     "'": "&#39;"
 })[character]);
 
-const getGmailApiConfig = () => {
-    const config = {
-        clientId: process.env.GMAIL_CLIENT_ID?.trim(),
-        clientSecret: process.env.GMAIL_CLIENT_SECRET?.trim(),
-        refreshToken: process.env.GMAIL_REFRESH_TOKEN?.trim(),
-        from: process.env.GMAIL_FROM?.trim()
-    };
-    const settingNames = {
-        clientId: "GMAIL_CLIENT_ID",
-        clientSecret: "GMAIL_CLIENT_SECRET",
-        refreshToken: "GMAIL_REFRESH_TOKEN",
-        from: "GMAIL_FROM"
-    };
-    const configured = Object.values(config).some(Boolean);
-    if (!configured) return null;
-    const missingConfiguration = Object.entries(config)
-        .filter(([, value]) => !value)
-        .map(([key]) => settingNames[key]);
-    if (missingConfiguration.length) {
-        const error = new Error("Gmail API credentials are incomplete");
-        error.code = "GMAIL_API_NOT_CONFIGURED";
-        error.missingConfiguration = missingConfiguration;
-        throw error;
-    }
-    return config;
-};
-
-const isValidEmailAddress = (email) =>
-    typeof email === "string" &&
-    email.length <= 254 &&
-    /^[^\s<>@\r\n]+@[^\s<>@\r\n]+\.[^\s<>@\r\n]+$/.test(email);
-
-const getGmailAccessToken = async ({ clientId, clientSecret, refreshToken }) => {
-    if (gmailAccessToken && gmailAccessTokenExpiresAt > Date.now() + 60_000) {
-        return gmailAccessToken;
-    }
-    if (!gmailTokenRequest) {
-        gmailTokenRequest = (async () => {
-            let response;
-            try {
-                response = await fetch("https://oauth2.googleapis.com/token", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-                    body: new URLSearchParams({
-                        client_id: clientId,
-                        client_secret: clientSecret,
-                        refresh_token: refreshToken,
-                        grant_type: "refresh_token"
-                    }),
-                    signal: AbortSignal.timeout(10000)
-                });
-            } catch (cause) {
-                const error = new Error("Gmail OAuth token request failed", { cause });
-                error.code = cause.name === "TimeoutError" || cause.name === "AbortError"
-                    ? "GMAIL_TIMEOUT"
-                    : "GMAIL_NETWORK_ERROR";
-                throw error;
-            }
-
-            if (!response.ok) {
-                const error = new Error(`Google rejected the Gmail OAuth token request with HTTP ${response.status}`);
-                error.code = [400, 401].includes(response.status)
-                    ? "GMAIL_OAUTH_FAILED"
-                    : "GMAIL_API_REQUEST_FAILED";
-                throw error;
-            }
-
-            let result;
-            try {
-                result = await response.json();
-            } catch (cause) {
-                const error = new Error("Google returned an invalid OAuth response", { cause });
-                error.code = "GMAIL_API_REQUEST_FAILED";
-                throw error;
-            }
-            if (typeof result?.access_token !== "string" || !result.access_token) {
-                const error = new Error("Google OAuth response did not contain an access token");
-                error.code = "GMAIL_OAUTH_FAILED";
-                throw error;
-            }
-            gmailAccessToken = result.access_token;
-            gmailAccessTokenExpiresAt = Date.now() + (Number(result.expires_in) || 3600) * 1000;
-            return gmailAccessToken;
-        })();
-    }
-
-    const request = gmailTokenRequest;
-    try {
-        return await request;
-    } finally {
-        if (gmailTokenRequest === request) gmailTokenRequest = null;
-    }
-};
-
-const createGmailRawMessage = ({ from, to, subject, text, html }) => {
-    const boundary = `gmail-otp-${crypto.randomBytes(12).toString("hex")}`;
-    const encodeMimeBody = (body) =>
-        Buffer.from(body, "utf8").toString("base64").replace(/.{1,76}/g, "$&\r\n").trim();
-    const mimeMessage = [
-        `From: ${from}`,
-        `To: ${to}`,
-        `Subject: ${subject}`,
-        "MIME-Version: 1.0",
-        `Content-Type: multipart/alternative; boundary="${boundary}"`,
-        "",
-        `--${boundary}`,
-        "Content-Type: text/plain; charset=UTF-8",
-        "Content-Transfer-Encoding: base64",
-        "",
-        encodeMimeBody(text),
-        `--${boundary}`,
-        "Content-Type: text/html; charset=UTF-8",
-        "Content-Transfer-Encoding: base64",
-        "",
-        encodeMimeBody(html),
-        `--${boundary}--`
-    ].join("\r\n");
-    return Buffer.from(mimeMessage, "utf8").toString("base64url");
-};
-
-const sendWithGmailApi = async ({ user, subject, text, html }) => {
-    const config = getGmailApiConfig();
-    if (!config) return false;
-    if (!isValidEmailAddress(config.from) || !isValidEmailAddress(user.email)) {
-        const error = new Error("Gmail sender or recipient email address is invalid");
-        error.code = "GMAIL_INVALID_ADDRESS";
-        throw error;
-    }
-
-    const accessToken = await getGmailAccessToken(config);
-    let response;
-    try {
-        response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
-            method: "POST",
-            headers: {
-                Authorization: `Bearer ${accessToken}`,
-                "Content-Type": "application/json"
-            },
-            body: JSON.stringify({
-                raw: createGmailRawMessage({
-                    from: config.from,
-                    to: user.email,
-                    subject,
-                    text,
-                    html
-                })
-            }),
-            signal: AbortSignal.timeout(15000)
-        });
-    } catch (cause) {
-        const error = new Error("Gmail API send request failed", { cause });
-        error.code = cause.name === "TimeoutError" || cause.name === "AbortError"
-            ? "GMAIL_TIMEOUT"
-            : "GMAIL_NETWORK_ERROR";
-        throw error;
-    }
-
-    if (!response.ok) {
-        const error = new Error(`Gmail API rejected the verification email with HTTP ${response.status}`);
-        error.code = response.status === 401
-            ? "GMAIL_API_AUTH_FAILED"
-            : response.status === 403
-                ? "GMAIL_API_FORBIDDEN"
-                : "GMAIL_API_REQUEST_FAILED";
-        if (response.status === 401) {
-            gmailAccessToken = "";
-            gmailAccessTokenExpiresAt = 0;
-        }
-        throw error;
-    }
-
-    let result;
-    try {
-        result = await response.json();
-    } catch (cause) {
-        const error = new Error("Gmail API returned an invalid response", { cause });
-        error.code = "GMAIL_API_REQUEST_FAILED";
-        throw error;
-    }
-    if (typeof result?.id !== "string" || !result.id) {
-        const error = new Error("Gmail API did not confirm the verification email");
-        error.code = "GMAIL_API_REQUEST_FAILED";
-        throw error;
-    }
-    return true;
-};
-
 const sendOtpEmail = async (user, otp, expiryMinutes) => {
     const subject = "PlayTime login verification code";
     const text = `Your PlayTime login code is ${otp}. It expires in ${expiryMinutes} minutes. If you did not request this, secure your account immediately.`;
@@ -463,8 +146,6 @@ const sendOtpEmail = async (user, otp, expiryMinutes) => {
             <p>Your PlayTime login verification code is:</p>
             <p style="font-size:24px;font-weight:bold;letter-spacing:5px">${otp}</p>
             <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`;
-    if (await sendWithGmailApi({ user, subject, text, html })) return;
-
     const { from, transporter } = getMailer();
     await transporter.sendMail({ from, to: user.email, subject, text, html });
 };
@@ -1223,7 +904,6 @@ module.exports = {
     recordFailedPasswordLogin,
     resendLoginOtp,
     revokeTrustedDevice,
-    sendFirebaseEmailLink,
     sendOtpEmail,
     startLogin,
     updateThemePreference,

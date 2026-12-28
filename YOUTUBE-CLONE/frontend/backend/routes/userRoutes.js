@@ -20,14 +20,12 @@ const {
     recordFailedPasswordLogin,
     resendLoginOtp,
     revokeTrustedDevice,
-    sendFirebaseEmailLink,
     startLogin,
     updateThemePreference,
     verifyLoginOtp
 } = require("../controllers/loginSecurityController");
 
 router.post("/security/attempt", recordFailedPasswordLogin);
-router.post("/security/email-link", sendFirebaseEmailLink);
 router.post("/profile", verifyToken, createUser);
 router.post("/security/login", verifyToken, startLogin);
 router.get("/security/delivery/:challengeId", verifyToken, getLoginOtpDeliveryStatus);

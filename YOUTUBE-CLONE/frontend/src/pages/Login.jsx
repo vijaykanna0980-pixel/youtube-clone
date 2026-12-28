@@ -12,6 +12,7 @@ const getEmailLinkErrorMessage = (error) => {
         "auth/unauthorized-domain": "Add this website's domain to Firebase Authentication's authorized domains.",
         "auth/expired-action-code": "This sign-in link expired. Request a new one.",
         "auth/invalid-action-code": "This sign-in link is invalid or already used. Request a new one.",
+        "auth/quota-exceeded": "Firebase's email sign-in quota is reached. Wait for it to reset or upgrade the Firebase plan.",
         "auth/too-many-requests": "Too many sign-in links were requested. Wait a little and try again."
     };
     return messages[error.code] || error.message || "Could not complete email sign-in.";

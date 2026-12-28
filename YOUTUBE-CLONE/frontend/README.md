@@ -176,17 +176,12 @@ verification trusts that browser for 30 days by default.
 Enable **Email/Password** and **Email link (passwordless sign-in)** in Firebase
 Authentication. Add the deployed frontend host (for example,
 `youtube-clone-11.onrender.com`) to Authentication **Settings → Authorized
-domains**; add `localhost` for local development if needed. The backend
-generates the Firebase sign-in link and sends it through Gmail API, bypassing
-Firebase's Spark email-link *sending* quota. This uses HTTPS and needs no custom
-email domain or SMTP ports.
-
-Configure these only in the backend's Render environment:
-`GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REFRESH_TOKEN`, and
-`GMAIL_FROM`. The OAuth account must grant the Gmail API `gmail.send` scope, and
-`GMAIL_FROM` must be that account's address. Gmail's own sending limits still
-apply; the backend also limits each recipient to five requests per day. Keep
-OAuth credentials private and never add them to frontend settings or source.
+domains**; add `localhost` for local development if needed. The frontend uses
+Firebase Authentication's `sendSignInLinkToEmail` to send and complete
+passwordless sign-in links. This requires no Gmail API or backend email
+credentials. Firebase Spark's built-in email sending quota still applies; code
+cannot raise that Firebase project limit. If Firebase reports that the quota is
+reached, wait for its reset or move the project to a plan with higher limits.
 If the link is opened on another device, the user must enter the email address
 that received it.
 

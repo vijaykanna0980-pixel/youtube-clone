@@ -1,7 +1,5 @@
 const assert = require("node:assert/strict");
 const nodemailer = require("nodemailer");
-const { getAuth } = require("firebase-admin/auth");
-const firebaseAdminApp = require("../config/firebaseAdmin");
 const {
     DEVICE_COOKIE_NAME,
     applyAutomaticTheme,
@@ -22,7 +20,6 @@ const {
     countRecentLoginCodes,
     getEmailDeliveryErrorMessage,
     resendLoginOtp,
-    sendFirebaseEmailLink,
     sendOtpEmail,
     startLogin,
     verifyLoginOtp
@@ -37,32 +34,22 @@ const {
     verifyTotpCode
 } = require("../services/totp");
 
-const gmailEnvironmentKeys = [
-    "GMAIL_CLIENT_ID",
-    "GMAIL_CLIENT_SECRET",
-    "GMAIL_REFRESH_TOKEN",
-    "GMAIL_FROM",
-    "FRONTEND_ORIGIN"
+const smtpEnvironmentKeys = [
+    "SMTP_HOST",
+    "SMTP_PORT",
+    "SMTP_USER",
+    "SMTP_PASS",
+    "SMTP_FROM"
 ];
-const originalGmailEnvironment = Object.fromEntries(
-    gmailEnvironmentKeys.map((key) => [key, process.env[key]])
+const originalSmtpEnvironment = Object.fromEntries(
+    smtpEnvironmentKeys.map((key) => [key, process.env[key]])
 );
-for (const key of gmailEnvironmentKeys) delete process.env[key];
-assert.match(
-    getEmailDeliveryErrorMessage({
-        code: "GMAIL_API_NOT_CONFIGURED",
-        missingConfiguration: gmailEnvironmentKeys
-    }),
-    /GMAIL_CLIENT_ID.*GMAIL_FROM/
-);
-const originalSmtpHost = process.env.SMTP_HOST;
+for (const key of smtpEnvironmentKeys) delete process.env[key];
 process.env.SMTP_HOST = "smtp.gmail.com";
 assert.match(
     getEmailDeliveryErrorMessage({ code: "EAUTH", responseCode: 535 }),
     /Google App Password/
 );
-if (originalSmtpHost === undefined) delete process.env.SMTP_HOST;
-else process.env.SMTP_HOST = originalSmtpHost;
 for (const code of [
     "ETIMEDOUT",
     "ECONNECTION",
@@ -76,10 +63,10 @@ for (const code of [
 ]) {
     assert.match(
         getEmailDeliveryErrorMessage({ code }),
-        /Gmail API OAuth credentials.*HTTPS/
+        /use Firebase email-link sign-in/
     );
 }
-for (const [key, value] of Object.entries(originalGmailEnvironment)) {
+for (const [key, value] of Object.entries(originalSmtpEnvironment)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
 }
@@ -201,57 +188,13 @@ assert.equal(
 );
 
 const runMiddlewareTests = async () => {
-const originalFetch = global.fetch;
-const mailEnvironmentKeys = [
-    ...gmailEnvironmentKeys,
-    "SMTP_HOST",
-    "SMTP_PORT",
-    "SMTP_USER",
-    "SMTP_PASS",
-    "SMTP_FROM"
-];
 const mailEnvironment = Object.fromEntries(
-    mailEnvironmentKeys.map((key) => [key, process.env[key]])
+    smtpEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 const originalCreateTransport = nodemailer.createTransport;
-let gmailRequests = [];
 let smtpMessage;
 let smtpOptions;
-global.fetch = async (url, options) => {
-    gmailRequests.push({ url, options });
-    if (url === "https://oauth2.googleapis.com/token") {
-        return {
-            ok: true,
-            status: 200,
-            json: async () => ({ access_token: "test-access-token", expires_in: 3600 })
-        };
-    }
-    return {
-        ok: true,
-        status: 200,
-        json: async () => ({ id: "test-gmail-message-id" })
-    };
-};
 try {
-    for (const key of gmailEnvironmentKeys) delete process.env[key];
-    const unconfiguredLinkResponse = {
-        statusCode: 200,
-        status(code) {
-            this.statusCode = code;
-            return this;
-        },
-        json(payload) {
-            this.payload = payload;
-            return this;
-        }
-    };
-    await sendFirebaseEmailLink(
-        { body: { email: "unconfigured@example.com" }, ip: "127.0.0.8", headers: {} },
-        unconfiguredLinkResponse
-    );
-    assert.equal(unconfiguredLinkResponse.statusCode, 503);
-    assert.match(unconfiguredLinkResponse.payload.message, /GMAIL_CLIENT_ID.*GMAIL_FROM/);
-
     process.env.SMTP_HOST = "smtp.gmail.com";
     process.env.SMTP_PORT = "587";
     process.env.SMTP_USER = "sender@gmail.com";
@@ -272,7 +215,6 @@ try {
     assert.equal(smtpOptions.secure, false);
     assert.equal(smtpOptions.requireTLS, true);
     assert.equal(smtpOptions.auth.pass, "testapppassword");
-    assert.deepEqual(gmailRequests, []);
 
     for (const key of Object.keys(mailEnvironment)) delete process.env[key];
     nodemailer.createTransport = originalCreateTransport;
@@ -291,167 +233,7 @@ try {
         /SMTP_PASS/
     );
 
-    delete process.env.SMTP_HOST;
-    delete process.env.SMTP_USER;
-    process.env.GMAIL_CLIENT_ID = "test-client-id";
-    process.env.GMAIL_CLIENT_SECRET = "test-client-secret";
-    process.env.GMAIL_REFRESH_TOKEN = "test-refresh-token";
-    process.env.GMAIL_FROM = "sender@gmail.com";
-    global.fetch = async (url) => {
-        if (url === "https://oauth2.googleapis.com/token") {
-            return { ok: false, status: 400, json: async () => ({ error: "invalid_grant" }) };
-        }
-        throw new Error(`Unexpected Gmail request: ${url}`);
-    };
-    await assert.rejects(
-        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "GMAIL_OAUTH_FAILED" }
-    );
-    assert.match(
-        getEmailDeliveryErrorMessage({ code: "GMAIL_OAUTH_FAILED" }),
-        /refresh token/
-    );
-
-    gmailRequests = [];
-    global.fetch = async (url, options) => {
-        gmailRequests.push({ url, options });
-        if (url === "https://oauth2.googleapis.com/token") {
-            return {
-                ok: true,
-                status: 200,
-                json: async () => ({ access_token: "test-access-token", expires_in: 3600 })
-            };
-        }
-        return {
-            ok: true,
-            status: 200,
-            json: async () => ({ id: "test-gmail-message-id" })
-        };
-    };
-    await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
-    assert.equal(gmailRequests[0].url, "https://oauth2.googleapis.com/token");
-    const oauthPayload = new URLSearchParams(gmailRequests[0].options.body);
-    assert.equal(oauthPayload.get("client_id"), "test-client-id");
-    assert.equal(oauthPayload.get("refresh_token"), "test-refresh-token");
-    assert.equal(oauthPayload.get("grant_type"), "refresh_token");
-    assert.equal(
-        gmailRequests[1].url,
-        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
-    );
-    assert.equal(gmailRequests[1].options.headers.Authorization, "Bearer test-access-token");
-    const gmailPayload = JSON.parse(gmailRequests[1].options.body);
-    const rawEmail = Buffer.from(gmailPayload.raw, "base64url").toString("utf8");
-    assert.match(rawEmail, /From: sender@gmail\.com/);
-    assert.match(rawEmail, /To: user@example\.com/);
-    const plainBody = rawEmail.match(
-        /Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n--gmail-otp-/
-    )?.[1];
-    const htmlBody = rawEmail.match(
-        /Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n--gmail-otp-/
-    )?.[1];
-    assert.equal(
-        Buffer.from(plainBody.replace(/\s/g, ""), "base64").toString("utf8"),
-        "Your PlayTime login code is 123456. It expires in 10 minutes. If you did not request this, secure your account immediately."
-    );
-    assert.match(
-        Buffer.from(htmlBody.replace(/\s/g, ""), "base64").toString("utf8"),
-        /<p>Hello &lt;User&gt;,<\/p>/
-    );
-
-    process.env.FRONTEND_ORIGIN = "https://youtube-clone-11.onrender.com";
-    const adminAuth = getAuth(firebaseAdminApp);
-    const originalGenerateSignInWithEmailLink = adminAuth.generateSignInWithEmailLink;
-    let generatedFirebaseLink;
-    adminAuth.generateSignInWithEmailLink = async (email, settings) => {
-        generatedFirebaseLink = { email, settings };
-        return "https://firebase.example.com/sign-in?oobCode=test-link-code";
-    };
-    const emailLinkResponse = {
-        statusCode: 200,
-        status(code) {
-            this.statusCode = code;
-            return this;
-        },
-        json(payload) {
-            this.payload = payload;
-            return this;
-        }
-    };
-    try {
-        await sendFirebaseEmailLink(
-            {
-                body: { email: "  New.User@Example.com " },
-                ip: "127.0.0.9",
-                headers: { "user-agent": "Test Browser" }
-            },
-            emailLinkResponse
-        );
-        assert.equal(emailLinkResponse.statusCode, 202);
-        assert.equal(generatedFirebaseLink.email, "new.user@example.com");
-        assert.deepEqual(generatedFirebaseLink.settings, {
-            url: "https://youtube-clone-11.onrender.com",
-            handleCodeInApp: true
-        });
-        const sentLinkMessage = JSON.parse(gmailRequests.at(-1).options.body);
-        const rawSentLinkMessage = Buffer.from(sentLinkMessage.raw, "base64url").toString("utf8");
-        const sentLinkTextBody = rawSentLinkMessage.match(
-            /Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n--gmail-otp-/
-        )?.[1];
-        assert.match(
-            Buffer.from(sentLinkTextBody.replace(/\s/g, ""), "base64").toString("utf8"),
-            /https:\/\/firebase\.example\.com\/sign-in\?oobCode=test-link-code/
-        );
-
-        for (let request = 1; request < 5; request += 1) {
-            const repeatedResponse = { ...emailLinkResponse, statusCode: 200, payload: undefined };
-            await sendFirebaseEmailLink(
-                {
-                    body: { email: "new.user@example.com" },
-                    ip: "127.0.0.9",
-                    headers: { "user-agent": "Test Browser" }
-                },
-                repeatedResponse
-            );
-            assert.equal(repeatedResponse.statusCode, 202);
-        }
-        const limitedEmailLinkResponse = {
-            ...emailLinkResponse,
-            statusCode: 200,
-            payload: undefined
-        };
-        await sendFirebaseEmailLink(
-            {
-                body: { email: "new.user@example.com" },
-                ip: "127.0.0.9",
-                headers: { "user-agent": "Test Browser" }
-            },
-            limitedEmailLinkResponse
-        );
-        assert.equal(limitedEmailLinkResponse.statusCode, 429);
-    } finally {
-        adminAuth.generateSignInWithEmailLink = originalGenerateSignInWithEmailLink;
-    }
-
-    global.fetch = async () => ({ ok: false, status: 403 });
-    await assert.rejects(
-        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "GMAIL_API_FORBIDDEN" }
-    );
-    assert.match(
-        getEmailDeliveryErrorMessage({ code: "GMAIL_API_FORBIDDEN" }),
-        /gmail.send permission/
-    );
-    global.fetch = async () => ({
-        ok: true,
-        status: 200,
-        json: async () => ({})
-    });
-    await assert.rejects(
-        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "GMAIL_API_REQUEST_FAILED" }
-    );
 } finally {
-    global.fetch = originalFetch;
     nodemailer.createTransport = originalCreateTransport;
     for (const [key, value] of Object.entries(mailEnvironment)) {
         if (value === undefined) delete process.env[key];
@@ -469,7 +251,7 @@ const originalChallengeUpdateOne = LoginChallenge.updateOne;
 const originalStartCreateTransport = nodemailer.createTransport;
 const originalSetImmediate = global.setImmediate;
 const startSmtpEnvironment = Object.fromEntries(
-    mailEnvironmentKeys.map((key) => [key, process.env[key]])
+    smtpEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 let sentLoginEmail;
 let createdChallenge;
@@ -537,7 +319,6 @@ process.env.SMTP_PORT = "587";
 process.env.SMTP_USER = "sender@gmail.com";
 process.env.SMTP_PASS = "test-app-password";
 process.env.SMTP_FROM = "sender@gmail.com";
-for (const key of gmailEnvironmentKeys) delete process.env[key];
 nodemailer.createTransport = () => ({
     sendMail: async (message) => { sentLoginEmail = message; }
 });
@@ -655,7 +436,7 @@ const originalResendEventUpdateOne = LoginEvent.updateOne;
 const originalResendCreateTransport = nodemailer.createTransport;
 const originalResendSetImmediate = global.setImmediate;
 const resendSmtpEnvironment = Object.fromEntries(
-    mailEnvironmentKeys.map((key) => [key, process.env[key]])
+    smtpEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 let resendEmail;
 let resendEventUpdate;
@@ -691,7 +472,6 @@ process.env.SMTP_PORT = "587";
 process.env.SMTP_USER = "sender@gmail.com";
 process.env.SMTP_PASS = "test-app-password";
 process.env.SMTP_FROM = "sender@gmail.com";
-for (const key of gmailEnvironmentKeys) delete process.env[key];
 nodemailer.createTransport = () => ({
     sendMail: async (message) => { resendEmail = message; }
 });

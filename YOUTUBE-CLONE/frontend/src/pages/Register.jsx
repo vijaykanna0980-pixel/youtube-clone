@@ -10,6 +10,7 @@ const getRegistrationErrorMessage = (error) => {
         "auth/invalid-email": "Enter a valid email address.",
         "auth/operation-not-allowed": "Enable Email link sign-in in Firebase Authentication settings.",
         "auth/unauthorized-domain": "Add this website's domain to Firebase Authentication's authorized domains.",
+        "auth/quota-exceeded": "Firebase's email sign-in quota is reached. Wait for it to reset or upgrade the Firebase plan.",
         "auth/too-many-requests": "Too many sign-in links were requested. Wait a little and try again.",
         "auth/network-request-failed": "Could not connect to the sign-up service. Check your connection and try again."
     };
