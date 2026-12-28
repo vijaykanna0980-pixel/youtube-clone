@@ -1,6 +1,6 @@
 
 import { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import "./Security.css";
 
@@ -8,8 +8,9 @@ const getRegistrationErrorMessage = (error) => {
     const messages = {
         "auth/email-already-in-use": "An account with this email already exists. Sign in instead.",
         "auth/invalid-email": "Enter a valid email address.",
-        "auth/weak-password": "Choose a stronger password with at least six characters.",
-        "auth/operation-not-allowed": "Email and password sign-up is not enabled for this app.",
+        "auth/operation-not-allowed": "Enable Email link sign-in in Firebase Authentication settings.",
+        "auth/unauthorized-domain": "Add this website's domain to Firebase Authentication's authorized domains.",
+        "auth/too-many-requests": "Too many sign-in links were requested. Wait a little and try again.",
         "auth/network-request-failed": "Could not connect to the sign-up service. Check your connection and try again."
     };
     return messages[error.code] || error.message || "Could not create your account. Please try again.";
@@ -17,11 +18,9 @@ const getRegistrationErrorMessage = (error) => {
 
 function Register() {
     const { register, authError } = useAuth();
-    const navigate = useNavigate();
 
     const [name, setName] = useState("");
     const [email, setEmail] = useState("");
-    const [password, setPassword] = useState("");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
 
@@ -39,8 +38,8 @@ function Register() {
         setBusy(true);
         setMessage("");
         try {
-            await register(name, email, password);
-            navigate("/", { replace: true });
+            const result = await register(name, email);
+            setMessage(`A secure sign-in link was sent to ${result.email}. Open it on this device to finish creating your account.`);
         } catch (error) {
             setMessage(getRegistrationErrorMessage(error));
         } finally {
@@ -73,23 +72,11 @@ function Register() {
                     disabled={busy}
                     required
                 />
-                <label htmlFor="register-password">Password</label>
-                <input
-                    id="register-password"
-                    type="password"
-                    placeholder="Password"
-                    autoComplete="new-password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    minLength="6"
-                    disabled={busy}
-                    required
-                />
                 <button className="primary-btn" type="submit" disabled={busy}>
-                    {busy ? "Creating account..." : "Create account"}
+                    {busy ? "Sending link..." : "Email me a sign-in link"}
                 </button>
             </form>
-            {message && <p role="alert" className="security-error">{message}</p>}
+            {message && <p role="status" className="security-message">{message}</p>}
             <p>
                 Already have an account? <Link className="security-link-button" to="/login">Sign in</Link>
             </p>

@@ -19,6 +19,7 @@ const loginEventSchema = new mongoose.Schema({
             "otp_required",
             "otp_delivery_failed",
             "otp_rate_limited",
+            "email_link_required",
             "otp_failed",
             "authenticator_setup_required",
             "authenticator_setup_failed",

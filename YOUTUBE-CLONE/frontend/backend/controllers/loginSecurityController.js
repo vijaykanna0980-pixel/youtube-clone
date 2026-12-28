@@ -37,6 +37,10 @@ const MAX_FAILED_PASSWORD_REPORTS_PER_WINDOW = 10;
 const FAILED_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_CODES_PER_HOUR = 5;
 const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
+const EMAIL_AUTH_MAX_AGE_MS = 60 * 60 * 1000;
+let gmailAccessToken = "";
+let gmailAccessTokenExpiresAt = 0;
+let gmailTokenRequest = null;
 const SMTP_CONNECTION_ERROR_CODES = new Set([
     "ETIMEDOUT",
     "ECONNECTION",
@@ -76,31 +80,32 @@ const getLoginCodeRetryAfterSeconds = async (firebaseUid, now = new Date()) => {
 };
 
 const getEmailDeliveryErrorMessage = (error) => {
-    if (error.code === "LOGIN_EMAIL_NOT_CONFIGURED") {
-        if (error.missingConfiguration?.length) {
-            return `Login email is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}. For Gmail, use a Google App Password for SMTP_PASS.`;
-        }
-        return "Login email is not configured. For Gmail, set SMTP_HOST=smtp.gmail.com, SMTP_PORT=587, SMTP_USER, SMTP_PASS (a Google App Password), and SMTP_FROM. Otherwise configure BREVO_API_KEY and BREVO_FROM.";
+    if (error.code === "GMAIL_API_NOT_CONFIGURED") {
+        return `Gmail API is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}.`;
     }
 
-    if (error.code === "BREVO_SENDER_MISSING") {
-        return "Set BREVO_FROM to a sender address verified in your Brevo account.";
+    if (error.code === "SMTP_EMAIL_NOT_CONFIGURED") {
+        return `SMTP fallback is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}. Configure Gmail API OAuth credentials instead if the host blocks SMTP.`;
     }
 
-    if (error.code === "BREVO_AUTH_FAILED") {
-        return "Brevo rejected BREVO_API_KEY. Check the API key in the backend environment.";
+    if (error.code === "GMAIL_OAUTH_FAILED") {
+        return "Google rejected the Gmail OAuth credentials. Check the client ID, client secret, refresh token, and gmail.send permission.";
     }
 
-    if (error.code === "BREVO_SENDER_REJECTED") {
-        return "Brevo rejected the sender. Verify the sender address in Brevo and set BREVO_FROM to that exact address.";
+    if (error.code === "GMAIL_API_AUTH_FAILED" || error.code === "GMAIL_API_FORBIDDEN") {
+        return "Gmail API denied the send request. Re-authorize the Gmail account with the gmail.send permission and check its sending limits.";
     }
 
-    if (["BREVO_NETWORK_ERROR", "BREVO_TIMEOUT"].includes(error.code)) {
-        return "The backend could not reach Brevo over HTTPS. Check outbound HTTPS access and the Brevo service status.";
+    if (error.code === "GMAIL_INVALID_ADDRESS") {
+        return "GMAIL_FROM and the registered recipient email must be valid email addresses without line breaks.";
     }
 
-    if (error.code === "BREVO_REQUEST_FAILED") {
-        return "Brevo could not accept the verification email. Check the sender verification and Brevo account limits.";
+    if (["GMAIL_NETWORK_ERROR", "GMAIL_TIMEOUT"].includes(error.code)) {
+        return "The backend could not reach Google's Gmail API over HTTPS. Check outbound HTTPS access and Google API status.";
+    }
+
+    if (error.code === "GMAIL_API_REQUEST_FAILED") {
+        return "Gmail did not accept the verification email. Check the Gmail account, OAuth permission, and sending limits.";
     }
 
     if (error.code === "EAUTH" || error.responseCode === 535) {
@@ -111,10 +116,10 @@ const getEmailDeliveryErrorMessage = (error) => {
     }
 
     if (SMTP_CONNECTION_ERROR_CODES.has(error.code)) {
-        return "The backend cannot reach its SMTP server. This host may block outbound SMTP. Configure BREVO_API_KEY and a verified BREVO_FROM sender in Render to send OTP email over HTTPS, or ask the host to allow the configured SMTP port.";
+        return "The backend cannot reach its SMTP server. This host may block outbound SMTP. Configure Gmail API OAuth credentials in Render to send OTP email over HTTPS.";
     }
 
-    return "The backend could not send the login verification email. Check the configured Brevo or SMTP settings and backend logs, then try again.";
+    return "The backend could not send the login verification email. Check the Gmail API or SMTP settings and backend logs, then try again.";
 };
 
 const getMailer = () => {
@@ -132,7 +137,7 @@ const getMailer = () => {
     ].filter(([, value]) => !value).map(([key]) => key);
     if (missingConfiguration.length) {
         const error = new Error("Email OTP delivery is not configured on the backend");
-        error.code = "LOGIN_EMAIL_NOT_CONFIGURED";
+        error.code = "SMTP_EMAIL_NOT_CONFIGURED";
         error.missingConfiguration = missingConfiguration;
         throw error;
     }
@@ -161,54 +166,188 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
     "'": "&#39;"
 })[character]);
 
-const sendWithBrevo = async ({ user, subject, text, html }) => {
-    const apiKey = process.env.BREVO_API_KEY?.trim();
-    if (!apiKey) return false;
+const getGmailApiConfig = () => {
+    const config = {
+        clientId: process.env.GMAIL_CLIENT_ID?.trim(),
+        clientSecret: process.env.GMAIL_CLIENT_SECRET?.trim(),
+        refreshToken: process.env.GMAIL_REFRESH_TOKEN?.trim(),
+        from: process.env.GMAIL_FROM?.trim()
+    };
+    const settingNames = {
+        clientId: "GMAIL_CLIENT_ID",
+        clientSecret: "GMAIL_CLIENT_SECRET",
+        refreshToken: "GMAIL_REFRESH_TOKEN",
+        from: "GMAIL_FROM"
+    };
+    const configured = Object.values(config).some(Boolean);
+    if (!configured) return null;
+    const missingConfiguration = Object.entries(config)
+        .filter(([, value]) => !value)
+        .map(([key]) => settingNames[key]);
+    if (missingConfiguration.length) {
+        const error = new Error("Gmail API credentials are incomplete");
+        error.code = "GMAIL_API_NOT_CONFIGURED";
+        error.missingConfiguration = missingConfiguration;
+        throw error;
+    }
+    return config;
+};
 
-    const configuredSender = process.env.BREVO_FROM?.trim();
-    if (!configuredSender) {
-        const error = new Error("BREVO_FROM is required when Brevo is enabled");
-        error.code = "BREVO_SENDER_MISSING";
+const isValidEmailAddress = (email) =>
+    typeof email === "string" &&
+    email.length <= 254 &&
+    /^[^\s<>@\r\n]+@[^\s<>@\r\n]+\.[^\s<>@\r\n]+$/.test(email);
+
+const getGmailAccessToken = async ({ clientId, clientSecret, refreshToken }) => {
+    if (gmailAccessToken && gmailAccessTokenExpiresAt > Date.now() + 60_000) {
+        return gmailAccessToken;
+    }
+    if (!gmailTokenRequest) {
+        gmailTokenRequest = (async () => {
+            let response;
+            try {
+                response = await fetch("https://oauth2.googleapis.com/token", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+                    body: new URLSearchParams({
+                        client_id: clientId,
+                        client_secret: clientSecret,
+                        refresh_token: refreshToken,
+                        grant_type: "refresh_token"
+                    }),
+                    signal: AbortSignal.timeout(10000)
+                });
+            } catch (cause) {
+                const error = new Error("Gmail OAuth token request failed", { cause });
+                error.code = cause.name === "TimeoutError" || cause.name === "AbortError"
+                    ? "GMAIL_TIMEOUT"
+                    : "GMAIL_NETWORK_ERROR";
+                throw error;
+            }
+
+            if (!response.ok) {
+                const error = new Error(`Google rejected the Gmail OAuth token request with HTTP ${response.status}`);
+                error.code = [400, 401].includes(response.status)
+                    ? "GMAIL_OAUTH_FAILED"
+                    : "GMAIL_API_REQUEST_FAILED";
+                throw error;
+            }
+
+            let result;
+            try {
+                result = await response.json();
+            } catch (cause) {
+                const error = new Error("Google returned an invalid OAuth response", { cause });
+                error.code = "GMAIL_API_REQUEST_FAILED";
+                throw error;
+            }
+            if (typeof result?.access_token !== "string" || !result.access_token) {
+                const error = new Error("Google OAuth response did not contain an access token");
+                error.code = "GMAIL_OAUTH_FAILED";
+                throw error;
+            }
+            gmailAccessToken = result.access_token;
+            gmailAccessTokenExpiresAt = Date.now() + (Number(result.expires_in) || 3600) * 1000;
+            return gmailAccessToken;
+        })();
+    }
+
+    const request = gmailTokenRequest;
+    try {
+        return await request;
+    } finally {
+        if (gmailTokenRequest === request) gmailTokenRequest = null;
+    }
+};
+
+const createGmailRawMessage = ({ from, to, subject, text, html }) => {
+    const boundary = `gmail-otp-${crypto.randomBytes(12).toString("hex")}`;
+    const encodeMimeBody = (body) =>
+        Buffer.from(body, "utf8").toString("base64").replace(/.{1,76}/g, "$&\r\n").trim();
+    const mimeMessage = [
+        `From: ${from}`,
+        `To: ${to}`,
+        `Subject: ${subject}`,
+        "MIME-Version: 1.0",
+        `Content-Type: multipart/alternative; boundary="${boundary}"`,
+        "",
+        `--${boundary}`,
+        "Content-Type: text/plain; charset=UTF-8",
+        "Content-Transfer-Encoding: base64",
+        "",
+        encodeMimeBody(text),
+        `--${boundary}`,
+        "Content-Type: text/html; charset=UTF-8",
+        "Content-Transfer-Encoding: base64",
+        "",
+        encodeMimeBody(html),
+        `--${boundary}--`
+    ].join("\r\n");
+    return Buffer.from(mimeMessage, "utf8").toString("base64url");
+};
+
+const sendWithGmailApi = async ({ user, subject, text, html }) => {
+    const config = getGmailApiConfig();
+    if (!config) return false;
+    if (!isValidEmailAddress(config.from) || !isValidEmailAddress(user.email)) {
+        const error = new Error("Gmail sender or recipient email address is invalid");
+        error.code = "GMAIL_INVALID_ADDRESS";
         throw error;
     }
 
-    const senderMatch = configuredSender.match(/^(.*?)\s*<([^<>]+)>$/);
-    const sender = senderMatch
-        ? { name: senderMatch[1].replace(/^["']|["']$/g, "").trim(), email: senderMatch[2].trim() }
-        : { email: configuredSender };
-
+    const accessToken = await getGmailAccessToken(config);
     let response;
     try {
-        response = await fetch("https://api.brevo.com/v3/smtp/email", {
+        response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
             method: "POST",
             headers: {
-                "api-key": apiKey,
+                Authorization: `Bearer ${accessToken}`,
                 "Content-Type": "application/json"
             },
             body: JSON.stringify({
-                sender,
-                to: [{ email: user.email, name: user.name }],
-                subject,
-                textContent: text,
-                htmlContent: html
+                raw: createGmailRawMessage({
+                    from: config.from,
+                    to: user.email,
+                    subject,
+                    text,
+                    html
+                })
             }),
             signal: AbortSignal.timeout(15000)
         });
     } catch (cause) {
-        const error = new Error("Brevo email request failed", { cause });
+        const error = new Error("Gmail API send request failed", { cause });
         error.code = cause.name === "TimeoutError" || cause.name === "AbortError"
-            ? "BREVO_TIMEOUT"
-            : "BREVO_NETWORK_ERROR";
+            ? "GMAIL_TIMEOUT"
+            : "GMAIL_NETWORK_ERROR";
         throw error;
     }
 
     if (!response.ok) {
-        const error = new Error(`Brevo rejected the verification email with HTTP ${response.status}`);
+        const error = new Error(`Gmail API rejected the verification email with HTTP ${response.status}`);
         error.code = response.status === 401
-            ? "BREVO_AUTH_FAILED"
-            : [400, 403].includes(response.status)
-                ? "BREVO_SENDER_REJECTED"
-                : "BREVO_REQUEST_FAILED";
+            ? "GMAIL_API_AUTH_FAILED"
+            : response.status === 403
+                ? "GMAIL_API_FORBIDDEN"
+                : "GMAIL_API_REQUEST_FAILED";
+        if (response.status === 401) {
+            gmailAccessToken = "";
+            gmailAccessTokenExpiresAt = 0;
+        }
+        throw error;
+    }
+
+    let result;
+    try {
+        result = await response.json();
+    } catch (cause) {
+        const error = new Error("Gmail API returned an invalid response", { cause });
+        error.code = "GMAIL_API_REQUEST_FAILED";
+        throw error;
+    }
+    if (typeof result?.id !== "string" || !result.id) {
+        const error = new Error("Gmail API did not confirm the verification email");
+        error.code = "GMAIL_API_REQUEST_FAILED";
         throw error;
     }
     return true;
@@ -221,7 +360,7 @@ const sendOtpEmail = async (user, otp, expiryMinutes) => {
             <p>Your PlayTime login verification code is:</p>
             <p style="font-size:24px;font-weight:bold;letter-spacing:5px">${otp}</p>
             <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`;
-    if (await sendWithBrevo({ user, subject, text, html })) return;
+    if (await sendWithGmailApi({ user, subject, text, html })) return;
 
     const { from, transporter } = getMailer();
     await transporter.sendMail({ from, to: user.email, subject, text, html });
@@ -394,6 +533,40 @@ const startLogin = async (req, res) => {
                 verified: true,
                 themePreference,
                 themePreferenceSource: user.themePreferenceSource
+            });
+        }
+
+        const emailLinkAuthTime = Number(req.user.auth_time) * 1000;
+        const hasRecentVerifiedEmailAuth =
+            req.user.email_verified === true &&
+            Number.isFinite(emailLinkAuthTime) &&
+            emailLinkAuthTime <= now.getTime() &&
+            now.getTime() - emailLinkAuthTime <= EMAIL_AUTH_MAX_AGE_MS;
+        if (hasRecentVerifiedEmailAuth) {
+            const themePreference = applyAutomaticTheme(user, now);
+            await setTrustedDevice(res, user, metadata, deviceToken, now);
+            await LoginEvent.create({
+                firebaseUid: user.firebaseUid,
+                status: "verified",
+                ...getEventMetadata(metadata)
+            });
+            return res.json({
+                verified: true,
+                themePreference,
+                themePreferenceSource: user.themePreferenceSource
+            });
+        }
+
+        if (!forceEmailOtp) {
+            await LoginEvent.create({
+                firebaseUid: user.firebaseUid,
+                status: "email_link_required",
+                ...getEventMetadata(metadata)
+            });
+            return res.status(202).json({
+                verificationRequired: true,
+                verificationMethod: "email_link",
+                maskedEmail: maskEmail(user.email)
             });
         }
 

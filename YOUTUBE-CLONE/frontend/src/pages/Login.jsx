@@ -1,6 +1,21 @@
 import { useEffect, useState } from "react";
+import { isSignInWithEmailLink } from "firebase/auth";
+import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { auth } from "../services/firebase";
 import "./Security.css";
+
+const getEmailLinkErrorMessage = (error) => {
+    const messages = {
+        "auth/invalid-email": "Enter a valid email address.",
+        "auth/operation-not-allowed": "Enable Email link sign-in in Firebase Authentication settings.",
+        "auth/unauthorized-domain": "Add this website's domain to Firebase Authentication's authorized domains.",
+        "auth/expired-action-code": "This sign-in link expired. Request a new one.",
+        "auth/invalid-action-code": "This sign-in link is invalid or already used. Request a new one.",
+        "auth/too-many-requests": "Too many sign-in links were requested. Wait a little and try again."
+    };
+    return messages[error.code] || error.message || "Could not complete email sign-in.";
+};
 
 function Login() {
     const {
@@ -9,62 +24,39 @@ function Login() {
         sessionStatus,
         securityError,
         authError,
-        checkLoginOtpDelivery,
-        verifyLoginOtp,
-        resendLoginOtp,
+        completeEmailLinkSignIn,
+        resendEmailLink,
         retryLoginVerification,
         logout
     } = useAuth();
+    const navigate = useNavigate();
 
     const [email, setEmail] = useState("");
-    const [password, setPassword] = useState("");
-    const [code, setCode] = useState("");
     const [message, setMessage] = useState("");
     const [busy, setBusy] = useState(false);
+    const [emailLinkReturn, setEmailLinkReturn] = useState(false);
 
     useEffect(() => {
-        if (!pendingLogin?.challengeId) return undefined;
-
-        if (pendingLogin.deliveryStatus === "sent") {
-            setMessage(`A verification code was sent to ${pendingLogin.maskedEmail || "your registered email"}.`);
-            return undefined;
-        }
-        if (pendingLogin.deliveryStatus === "failed") {
-            setMessage(pendingLogin.deliveryError || "Email delivery failed. Sign out and sign in again to restart verification.");
-            return undefined;
-        }
+        if (!auth || !isSignInWithEmailLink(auth, window.location.href)) return undefined;
+        setEmailLinkReturn(true);
+        const savedEmail = window.localStorage.getItem("emailForSignIn") || "";
+        setEmail(savedEmail);
+        if (!savedEmail) return undefined;
 
         let active = true;
-        let timer;
-        const checkDelivery = async () => {
-            try {
-                const result = await checkLoginOtpDelivery();
-                if (!active) return;
-                if (result.deliveryStatus === "sent") {
-                    setMessage(`A verification code was sent to ${pendingLogin.maskedEmail || "your registered email"}.`);
-                } else if (result.deliveryStatus === "failed") {
-                    setMessage(result.deliveryError || "Email delivery failed. Sign out and sign in again to restart verification.");
-                } else {
-                    timer = window.setTimeout(checkDelivery, 1500);
-                }
-            } catch (error) {
-                if (!active) return;
-                setMessage(error.message);
-                timer = window.setTimeout(checkDelivery, 4000);
-            }
-        };
-        timer = window.setTimeout(checkDelivery, 1000);
+        setBusy(true);
+        completeEmailLinkSignIn(savedEmail)
+            .then(() => navigate("/", { replace: true }))
+            .catch((error) => {
+                if (active) setMessage(getEmailLinkErrorMessage(error));
+            })
+            .finally(() => {
+                if (active) setBusy(false);
+            });
         return () => {
             active = false;
-            window.clearTimeout(timer);
         };
-    }, [
-        pendingLogin?.challengeId,
-        pendingLogin?.deliveryStatus,
-        pendingLogin?.deliveryError,
-        pendingLogin?.maskedEmail,
-        checkLoginOtpDelivery
-    ]);
+    }, []);
 
     if (authError) {
         return (
@@ -75,32 +67,30 @@ function Login() {
         );
     }
 
-    const handleLogin = async (event) => {
+    const handleSendLink = async (event) => {
         event.preventDefault();
         setBusy(true);
         setMessage("");
         try {
-            const result = await login(email, password);
-            setMessage(result.verificationRequired
-                ? `Sending a verification code to ${result.maskedEmail || "your registered email"}...`
-                : "Login successful.");
+            const result = await login(email);
+            setEmail(result.email);
+            setMessage(`A secure sign-in link was sent to ${result.email}. Open it on this device to continue.`);
         } catch (error) {
-            setMessage(error.message);
+            setMessage(getEmailLinkErrorMessage(error));
         } finally {
             setBusy(false);
         }
     };
 
-    const handleVerify = async (event) => {
+    const handleCompleteLink = async (event) => {
         event.preventDefault();
         setBusy(true);
         setMessage("");
         try {
-            await verifyLoginOtp(code);
-            setCode("");
-            setMessage("Login verified successfully.");
+            await completeEmailLinkSignIn(email);
+            navigate("/", { replace: true });
         } catch (error) {
-            setMessage(error.message);
+            setMessage(getEmailLinkErrorMessage(error));
         } finally {
             setBusy(false);
         }
@@ -110,11 +100,13 @@ function Login() {
         setBusy(true);
         setMessage("");
         try {
-            await resendLoginOtp();
-            setCode("");
-            setMessage("Sending a new verification code...");
+            const result = pendingLogin
+                ? await resendEmailLink()
+                : await login(email);
+            setEmail(result.email);
+            setMessage(`A new sign-in link was sent to ${result.email}.`);
         } catch (error) {
-            setMessage(error.message);
+            setMessage(getEmailLinkErrorMessage(error));
         } finally {
             setBusy(false);
         }
@@ -124,12 +116,9 @@ function Login() {
         setBusy(true);
         setMessage("");
         try {
-            const result = await retryLoginVerification();
-            if (result.verificationRequired) {
-                setMessage(`Sending a verification code to ${result.maskedEmail || "your registered email"}...`);
-            }
+            await retryLoginVerification();
         } catch (error) {
-            setMessage(error.message);
+            setMessage(getEmailLinkErrorMessage(error));
         } finally {
             setBusy(false);
         }
@@ -145,49 +134,50 @@ function Login() {
         }
     };
 
+    if (emailLinkReturn) {
+        return (
+            <section className="security-auth-card">
+                <h1>Complete email sign-in</h1>
+                <p>Enter the email address that received this link. For security, the link must be completed with its original email address.</p>
+                <form onSubmit={handleCompleteLink} className="security-otp-form">
+                    <label htmlFor="email-link-address">Email</label>
+                    <input
+                        id="email-link-address"
+                        type="email"
+                        autoComplete="email"
+                        value={email}
+                        onChange={(event) => setEmail(event.target.value)}
+                        required
+                    />
+                    <button className="primary-btn" type="submit" disabled={busy}>
+                        {busy ? "Signing in..." : "Complete sign-in"}
+                    </button>
+                </form>
+                <button className="security-link-button" type="button" onClick={handleResend} disabled={busy || !email}>
+                    Resend sign-in link
+                </button>
+                {(message || securityError) && (
+                    <p role="alert" className="security-error">{message || getEmailLinkErrorMessage({ message: securityError })}</p>
+                )}
+            </section>
+        );
+    }
+
     if (pendingLogin || sessionStatus === "verification_required") {
         return (
             <section className="security-auth-card">
-                <h1>{pendingLogin?.isRegistration ? "Verify your account" : "Verify this login"}</h1>
+                <h1>{pendingLogin?.isRegistration ? "Check your email to finish signing up" : "Check your email to sign in"}</h1>
                 <p>
-                    {pendingLogin?.deliveryStatus === "pending"
-                        ? `Sending a six-digit code to ${pendingLogin.maskedEmail || "your registered email"}...`
-                        : pendingLogin?.deliveryStatus === "failed"
-                            ? "We couldn't deliver the code. Review the delivery message below. Sign out, then sign in again to restart verification."
-                            : `Enter the six-digit code sent to ${pendingLogin?.maskedEmail || "your registered email"} to ${pendingLogin?.isRegistration ? "finish creating your account" : "finish signing in"}.`}
+                    We sent a secure sign-in link to {pendingLogin?.maskedEmail || "your registered email"}.
+                    Open the link to verify your email and continue.
                 </p>
-                <form onSubmit={handleVerify} className="security-otp-form">
-                    <label htmlFor="login-otp">Email verification code</label>
-                    <input
-                        id="login-otp"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        pattern="[0-9]{6}"
-                        maxLength={6}
-                        value={code}
-                        onChange={(event) => setCode(event.target.value.replace(/\D/g, ""))}
-                        required
-                    />
-                    <button className="primary-btn" type="submit" disabled={busy || code.length !== 6}>
-                        {busy
-                            ? "Verifying..."
-                            : pendingLogin?.isRegistration
-                                ? "Verify and create account"
-                                : "Verify and sign in"}
-                    </button>
-                </form>
-                <button
-                    className="security-link-button"
-                    type="button"
-                    onClick={handleResend}
-                    disabled={busy || pendingLogin?.deliveryStatus === "pending"}
-                >
-                    {busy ? "Sending..." : "Resend code"}
+                <button className="primary-btn" type="button" onClick={handleResend} disabled={busy}>
+                    {busy ? "Sending..." : "Resend sign-in link"}
                 </button>
                 <button className="security-link-button" type="button" onClick={handleLogout} disabled={busy}>
                     Cancel and sign out
                 </button>
-                {message && <p role="status" className="security-message">{message}</p>}
+                {message && <p role="alert" className="security-error">{message}</p>}
             </section>
         );
     }
@@ -205,7 +195,7 @@ function Login() {
                 <button className="security-link-button" type="button" onClick={handleLogout} disabled={busy}>
                     Sign out
                 </button>
-                {message && <p role="status" className="security-message">{message}</p>}
+                {message && <p role="alert" className="security-error">{message}</p>}
             </section>
         );
     }
@@ -213,29 +203,20 @@ function Login() {
     return (
         <section className="security-auth-card">
             <h1>Login to PlayTime</h1>
-            <form onSubmit={handleLogin} className="security-otp-form">
+            <p>We’ll email you a secure link. No password is needed.</p>
+            <form onSubmit={handleSendLink} className="security-otp-form">
                 <label htmlFor="login-email">Email</label>
                 <input
                     id="login-email"
                     type="email"
-                    autoComplete="username"
+                    autoComplete="email"
                     placeholder="Email"
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                     required
                 />
-                <label htmlFor="login-password">Password</label>
-                <input
-                    id="login-password"
-                    type="password"
-                    autoComplete="current-password"
-                    placeholder="Password"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    required
-                />
                 <button className="primary-btn" type="submit" disabled={busy}>
-                    {busy ? "Signing in..." : "Login"}
+                    {busy ? "Sending link..." : "Email me a sign-in link"}
                 </button>
             </form>
             {message && <p role="status" className="security-message">{message}</p>}

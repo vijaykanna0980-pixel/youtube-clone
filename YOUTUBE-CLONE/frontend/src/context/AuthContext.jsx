@@ -1,6 +1,5 @@
 import {
     createContext,
-    useCallback,
     useContext,
     useEffect,
     useRef,
@@ -9,8 +8,9 @@ import {
 
 import {
     onAuthStateChanged,
-    createUserWithEmailAndPassword,
-    signInWithEmailAndPassword,
+    isSignInWithEmailLink,
+    sendSignInLinkToEmail,
+    signInWithEmailLink,
     signOut,
     updateProfile
 } from "firebase/auth";
@@ -20,6 +20,9 @@ import { apiFetch } from "../services/apiClient";
 import { API_ORIGIN } from "../services/apiOrigin";
 
 const API = `${API_ORIGIN}/api/users`;
+const EMAIL_LINK_EMAIL_KEY = "emailForSignIn";
+const EMAIL_LINK_NAME_KEY = "playtime.emailLink.name";
+const EMAIL_LINK_REGISTRATION_KEY = "playtime.emailLink.registration";
 const AuthContext = createContext();
 
 const applyThemeToDocument = (theme) => {
@@ -48,11 +51,27 @@ export function AuthProvider({ children }) {
         applyThemeToDocument(nextTheme);
     };
 
+    const requestEmailLink = async (email, { name = "", isRegistration = false } = {}) => {
+        if (!auth) throw new Error(authConfigurationError);
+        const normalizedEmail = String(email || "").trim();
+        if (!normalizedEmail) throw new Error("Enter your email address.");
+
+        await sendSignInLinkToEmail(auth, normalizedEmail, {
+            url: `${window.location.origin}/login`,
+            handleCodeInApp: true
+        });
+        window.localStorage.setItem(EMAIL_LINK_EMAIL_KEY, normalizedEmail);
+        window.localStorage.setItem(EMAIL_LINK_REGISTRATION_KEY, String(isRegistration));
+        if (name) window.localStorage.setItem(EMAIL_LINK_NAME_KEY, name);
+        else window.localStorage.removeItem(EMAIL_LINK_NAME_KEY);
+        return { emailLinkSent: true, email: normalizedEmail };
+    };
+
     const establishSession = async (
         firebaseUser,
-        { forceEmailOtp = false, isRegistration = registrationInProgressRef.current } = {}
+        { isRegistration = registrationInProgressRef.current } = {}
     ) => {
-        if (!forceEmailOtp && sessionResultRef.current?.uid === firebaseUser.uid) {
+        if (sessionResultRef.current?.uid === firebaseUser.uid) {
             return sessionResultRef.current.result;
         }
         if (processingRef.current?.uid === firebaseUser.uid) {
@@ -74,14 +93,19 @@ export function AuthProvider({ children }) {
                 },
                 body: JSON.stringify({
                     name: firebaseUser.displayName || "User",
-                    profileImage: firebaseUser.photoURL || "",
-                    forceEmailOtp
+                    profileImage: firebaseUser.photoURL || ""
                 })
             });
             const data = await response.json();
             if (!response.ok) throw new Error(data.message || "Unable to verify this login");
 
             if (data.verificationRequired) {
+                if (data.verificationMethod === "email_link") {
+                    await requestEmailLink(firebaseUser.email, {
+                        name: firebaseUser.displayName || "",
+                        isRegistration
+                    });
+                }
                 setUser(null);
                 setPendingLogin({ ...data, isRegistration });
                 setSessionStatus("verification_required");
@@ -122,9 +146,16 @@ export function AuthProvider({ children }) {
             return;
         }
 
+        if (isSignInWithEmailLink(auth, window.location.href)) {
+            authActionRef.current = true;
+            setSessionStatus("signed_out");
+            setLoading(false);
+        }
+
         const unsubscribe = onAuthStateChanged(
             auth,
             (currentUser) => {
+                if (authActionRef.current) return;
                 if (!currentUser) {
                     firebaseUserRef.current = null;
                     registrationInProgressRef.current = false;
@@ -139,7 +170,6 @@ export function AuthProvider({ children }) {
                 }
 
                 firebaseUserRef.current = currentUser;
-                if (authActionRef.current) return;
                 establishSession(currentUser).catch((error) => {
                     console.error("Could not establish a verified login session:", error);
                 });
@@ -157,142 +187,74 @@ export function AuthProvider({ children }) {
         return unsubscribe;
     }, []);
 
-    const register = async (name, email, password) => {
-        if (!auth) throw new Error(authConfigurationError);
-
+    const register = async (name, email) => {
         const normalizedName = String(name || "").trim();
         const normalizedEmail = String(email || "").trim();
         if (!normalizedName) throw new Error("Enter your name.");
         if (!normalizedEmail) throw new Error("Enter your email address.");
 
-        authActionRef.current = true;
-        let firebaseUser;
-        try {
-            const result = await createUserWithEmailAndPassword(auth, normalizedEmail, password);
-            firebaseUser = result.user;
-            registrationInProgressRef.current = true;
-            try {
-                await updateProfile(firebaseUser, { displayName: normalizedName });
-            } catch (error) {
-                console.error("Could not save the new account display name:", error);
-            }
-            return await establishSession(firebaseUser, {
-                forceEmailOtp: true,
-                isRegistration: true
-            });
-        } finally {
-            authActionRef.current = false;
-        }
+        return requestEmailLink(normalizedEmail, {
+            name: normalizedName,
+            isRegistration: true
+        });
     };
 
-    const login = async (email, password) => {
-        if (!auth) throw new Error(authConfigurationError);
+    const login = async (email) => {
+        return requestEmailLink(email);
+    };
 
+    const completeEmailLinkSignIn = async (email) => {
+        if (!auth || !isSignInWithEmailLink(auth, window.location.href)) {
+            throw new Error("This sign-in link is invalid or has expired. Request a new link.");
+        }
+        const normalizedEmail = String(email || "").trim();
+        if (!normalizedEmail) throw new Error("Enter the email address that received the link.");
+
+        const isRegistration = window.localStorage.getItem(EMAIL_LINK_REGISTRATION_KEY) === "true";
+        const name = window.localStorage.getItem(EMAIL_LINK_NAME_KEY) || "";
         sessionResultRef.current = null;
         processingRef.current = null;
-        registrationInProgressRef.current = false;
         authActionRef.current = true;
+        setLoading(true);
+        setSecurityError("");
         try {
-            let result;
-            try {
-                result = await signInWithEmailAndPassword(auth, email, password);
-            } catch (error) {
+            const result = await signInWithEmailLink(auth, normalizedEmail, window.location.href);
+            if (name && !result.user.displayName) {
                 try {
-                    await apiFetch(`${API}/security/attempt`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ email })
-                    });
-                } catch (auditError) {
-                    console.error("Could not record failed sign-in attempt:", auditError);
+                    await updateProfile(result.user, { displayName: name });
+                } catch (error) {
+                    console.error("Could not save the new account display name:", error);
                 }
-                throw error;
             }
-
-            const sessionPromise = establishSession(result.user, { forceEmailOtp: true });
+            window.localStorage.removeItem(EMAIL_LINK_EMAIL_KEY);
+            window.localStorage.removeItem(EMAIL_LINK_NAME_KEY);
+            window.localStorage.removeItem(EMAIL_LINK_REGISTRATION_KEY);
+            registrationInProgressRef.current = isRegistration;
+            window.history.replaceState(
+                window.history.state,
+                "",
+                `${window.location.pathname}${window.location.hash}`
+            );
+            const sessionPromise = establishSession(result.user, { isRegistration });
             authActionRef.current = false;
             return await sessionPromise;
         } catch (error) {
-            throw error;
-        } finally {
             authActionRef.current = false;
+            window.localStorage.removeItem(EMAIL_LINK_EMAIL_KEY);
+            setSecurityError(error.message);
+            setLoading(false);
+            throw error;
         }
     };
 
-    const verifyLoginOtp = async (code) => {
-        if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
-            throw new Error("Sign in again to request a verification code.");
-        }
-
-        const token = await firebaseUserRef.current.getIdToken();
-        const response = await apiFetch(`${API}/security/verify`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({ challengeId: pendingLogin.challengeId, code })
+    const resendEmailLink = async () => {
+        const email = firebaseUserRef.current?.email ||
+            window.localStorage.getItem(EMAIL_LINK_EMAIL_KEY);
+        if (!email) throw new Error("Enter your email address to request a new sign-in link.");
+        return requestEmailLink(email, {
+            name: window.localStorage.getItem(EMAIL_LINK_NAME_KEY) || "",
+            isRegistration: window.localStorage.getItem(EMAIL_LINK_REGISTRATION_KEY) === "true"
         });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.message || "Verification failed");
-
-        setPendingLogin(null);
-        setSecurityError("");
-        setSessionStatus("verified");
-        registrationInProgressRef.current = false;
-        setUser(firebaseUserRef.current);
-        applyTheme(data.themePreference);
-        setThemeSource(data.themePreferenceSource || "automatic");
-        sessionResultRef.current = {
-            uid: firebaseUserRef.current.uid,
-            result: data
-        };
-        return data;
-    };
-
-    const checkLoginOtpDelivery = useCallback(async () => {
-        const challengeId = pendingLogin?.challengeId;
-        const firebaseUser = firebaseUserRef.current;
-        if (!challengeId || !firebaseUser) {
-            throw new Error("Sign in again to check email verification delivery.");
-        }
-
-        const token = await firebaseUser.getIdToken();
-        const response = await apiFetch(
-            `${API}/security/delivery/${encodeURIComponent(challengeId)}`,
-            { headers: { Authorization: `Bearer ${token}` } }
-        );
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.message || "Unable to check email delivery");
-        setPendingLogin((current) => current?.challengeId === challengeId
-            ? { ...current, ...data }
-            : current);
-        return data;
-    }, [pendingLogin?.challengeId]);
-
-    const resendLoginOtp = async () => {
-        if (!pendingLogin?.challengeId || !firebaseUserRef.current) {
-            throw new Error("Sign in again to request a verification code.");
-        }
-
-        const token = await firebaseUserRef.current.getIdToken();
-        const response = await apiFetch(`${API}/security/resend`, {
-            method: "POST",
-            headers: {
-                "Content-Type": "application/json",
-                Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({ challengeId: pendingLogin.challengeId })
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.message || "Unable to resend verification code");
-        setPendingLogin((current) => ({
-            ...current,
-            expiresAt: data.expiresAt,
-            deliveryStatus: data.deliveryStatus || "pending",
-            deliveryError: ""
-        }));
-        return data;
     };
 
     const retryLoginVerification = async () => {
@@ -344,10 +306,9 @@ export function AuthProvider({ children }) {
                 themeSource,
                 register,
                 login,
+                completeEmailLinkSignIn,
                 logout,
-                verifyLoginOtp,
-                checkLoginOtpDelivery,
-                resendLoginOtp,
+                resendEmailLink,
                 retryLoginVerification,
                 saveThemePreference
             }}

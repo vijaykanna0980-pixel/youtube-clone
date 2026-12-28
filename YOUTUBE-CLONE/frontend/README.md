@@ -167,28 +167,28 @@ The backend runs on Node.js 24, which is required for Firebase Admin and its
 authentication dependencies as well as the offline GeoIP database.
 Successful Firebase sign-ins are checked by the backend. A browser/device,
 public IP address, or approximate GeoIP location that is not already trusted
-must pass email verification before protected API routes are available. Every
-explicit email/password sign-in sends a six-digit code to the address registered
-with Firebase, including sign-ins from trusted devices. A saved, trusted browser
-session can be restored without asking for the password again. Challenges expire
-after ten minutes, allow five attempts, and successful verification trusts that
-browser for 30 days by default.
-New accounts complete the same email verification before the site opens.
-Use “Resend code” if an email is delayed or delivery failed.
+must pass email verification before protected API routes are available. Sign-in
+sends a Firebase-managed email sign-in link; clicking it verifies the address
+and completes sign-in. New accounts are created when the link is used. Trusted
+browser sessions can be restored without requesting a new link, and successful
+verification trusts that browser for 30 days by default.
 
-Login verification sends email asynchronously so a slow mail provider does not
-delay the OTP screen. Brevo HTTPS delivery uses `BREVO_API_KEY` and `BREVO_FROM`.
-If Brevo is not configured, SMTP uses `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`,
-`SMTP_PASS`, and `SMTP_FROM`. Brevo requires an approved sender to deliver to
-arbitrary user addresses. Some hosts restrict outbound SMTP; use Brevo in that
-case. For Gmail SMTP use
+Enable **Email/Password** and **Email link (passwordless sign-in)** in Firebase
+Authentication. Add the deployed frontend host (for example,
+`youtube-clone-11.onrender.com`) to Authentication **Settings → Authorized
+domains**; add `localhost` for local development if needed. Firebase sends the
+link itself, so this flow needs no SMTP server, mail API key, or custom email
+domain. If the link is opened on another device, the user must enter the email
+address that received it.
+
+The backend retains SMTP settings for legacy email delivery paths. For Gmail
+SMTP use
 `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail address for both
 `SMTP_USER` and `SMTP_FROM`, and a Google App Password for `SMTP_PASS` (not the
 regular account password). Spaces copied from Google are removed automatically.
 Enable 2-Step Verification before creating an App Password in Google Account
-security settings. Set these variables only in the backend's Render environment,
-never in frontend settings. If the hosting provider blocks outbound SMTP, use
-Brevo instead. Never commit or share the app password.
+security settings. Set these variables only in the backend's Render environment.
+Never commit or share the app password.
 The security settings page at `/profile/security` shows recent login events,
 approximate IP-based location, and trusted devices, and lets the user revoke
 devices. Device trust is stored in an HTTP-only cookie and can be removed from

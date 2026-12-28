@@ -17,10 +17,6 @@ services:
         value: 24.24.0
       - key: TOTP_ENCRYPTION_KEY
         generateValue: true
-      - key: BREVO_API_KEY
-        sync: false
-      - key: BREVO_FROM
-        sync: false
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

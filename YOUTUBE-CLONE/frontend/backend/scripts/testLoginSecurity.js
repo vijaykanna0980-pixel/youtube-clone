@@ -34,13 +34,22 @@ const {
     verifyTotpCode
 } = require("../services/totp");
 
-const originalBrevoApiKey = process.env.BREVO_API_KEY;
-const originalBrevoFrom = process.env.BREVO_FROM;
-delete process.env.BREVO_API_KEY;
-delete process.env.BREVO_FROM;
+const gmailEnvironmentKeys = [
+    "GMAIL_CLIENT_ID",
+    "GMAIL_CLIENT_SECRET",
+    "GMAIL_REFRESH_TOKEN",
+    "GMAIL_FROM"
+];
+const originalGmailEnvironment = Object.fromEntries(
+    gmailEnvironmentKeys.map((key) => [key, process.env[key]])
+);
+for (const key of gmailEnvironmentKeys) delete process.env[key];
 assert.match(
-    getEmailDeliveryErrorMessage({ code: "LOGIN_EMAIL_NOT_CONFIGURED" }),
-    /SMTP_HOST.*BREVO_API_KEY/
+    getEmailDeliveryErrorMessage({
+        code: "GMAIL_API_NOT_CONFIGURED",
+        missingConfiguration: gmailEnvironmentKeys
+    }),
+    /GMAIL_CLIENT_ID.*GMAIL_FROM/
 );
 const originalSmtpHost = process.env.SMTP_HOST;
 process.env.SMTP_HOST = "smtp.gmail.com";
@@ -63,13 +72,13 @@ for (const code of [
 ]) {
     assert.match(
         getEmailDeliveryErrorMessage({ code }),
-        /BREVO_API_KEY.*HTTPS/
+        /Gmail API OAuth credentials.*HTTPS/
     );
 }
-if (originalBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
-else process.env.BREVO_API_KEY = originalBrevoApiKey;
-if (originalBrevoFrom === undefined) delete process.env.BREVO_FROM;
-else process.env.BREVO_FROM = originalBrevoFrom;
+for (const [key, value] of Object.entries(originalGmailEnvironment)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+}
 
 const automaticPreference = { themePreference: "dark", themePreferenceSource: "automatic" };
 assert.equal(applyAutomaticTheme(automaticPreference, new Date("2026-12-14T23:30:00.000Z")), "light");
@@ -190,8 +199,7 @@ assert.equal(
 const runMiddlewareTests = async () => {
 const originalFetch = global.fetch;
 const mailEnvironmentKeys = [
-    "BREVO_API_KEY",
-    "BREVO_FROM",
+    ...gmailEnvironmentKeys,
     "SMTP_HOST",
     "SMTP_PORT",
     "SMTP_USER",
@@ -202,17 +210,26 @@ const mailEnvironment = Object.fromEntries(
     mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 const originalCreateTransport = nodemailer.createTransport;
-let brevoRequest;
+let gmailRequests = [];
 let smtpMessage;
 let smtpOptions;
-const successfulEmailFetch = async (url, options) => {
-    brevoRequest = { url, options };
-    return { ok: true, status: 200 };
+global.fetch = async (url, options) => {
+    gmailRequests.push({ url, options });
+    if (url === "https://oauth2.googleapis.com/token") {
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({ access_token: "test-access-token", expires_in: 3600 })
+        };
+    }
+    return {
+        ok: true,
+        status: 200,
+        json: async () => ({ id: "test-gmail-message-id" })
+    };
 };
-global.fetch = successfulEmailFetch;
 try {
-    delete process.env.BREVO_API_KEY;
-    delete process.env.BREVO_FROM;
+    for (const key of gmailEnvironmentKeys) delete process.env[key];
     process.env.SMTP_HOST = "smtp.gmail.com";
     process.env.SMTP_PORT = "587";
     process.env.SMTP_USER = "sender@gmail.com";
@@ -233,7 +250,7 @@ try {
     assert.equal(smtpOptions.secure, false);
     assert.equal(smtpOptions.requireTLS, true);
     assert.equal(smtpOptions.auth.pass, "testapppassword");
-    assert.equal(brevoRequest, undefined);
+    assert.deepEqual(gmailRequests, []);
 
     for (const key of Object.keys(mailEnvironment)) delete process.env[key];
     nodemailer.createTransport = originalCreateTransport;
@@ -242,11 +259,11 @@ try {
     delete process.env.SMTP_PASS;
     await assert.rejects(
         sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "LOGIN_EMAIL_NOT_CONFIGURED" }
+        { code: "SMTP_EMAIL_NOT_CONFIGURED" }
     );
     assert.match(
         getEmailDeliveryErrorMessage({
-            code: "LOGIN_EMAIL_NOT_CONFIGURED",
+            code: "SMTP_EMAIL_NOT_CONFIGURED",
             missingConfiguration: ["SMTP_PASS"]
         }),
         /SMTP_PASS/
@@ -254,30 +271,88 @@ try {
 
     delete process.env.SMTP_HOST;
     delete process.env.SMTP_USER;
-    process.env.BREVO_API_KEY = "test-brevo-key";
-    process.env.BREVO_FROM = "PlayTime <verified@example.com>";
-    await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
-    assert.equal(brevoRequest.url, "https://api.brevo.com/v3/smtp/email");
-    assert.equal(brevoRequest.options.headers["api-key"], "test-brevo-key");
-    const brevoPayload = JSON.parse(brevoRequest.options.body);
-    assert.deepEqual(brevoPayload.sender, { name: "PlayTime", email: "verified@example.com" });
-    assert.deepEqual(brevoPayload.to, [{ email: "user@example.com", name: "<User>" }]);
-    assert.match(brevoPayload.textContent, /123456/);
-    assert.match(brevoPayload.htmlContent, /&lt;User&gt;/);
-
-    global.fetch = async () => ({ ok: false, status: 401 });
+    process.env.GMAIL_CLIENT_ID = "test-client-id";
+    process.env.GMAIL_CLIENT_SECRET = "test-client-secret";
+    process.env.GMAIL_REFRESH_TOKEN = "test-refresh-token";
+    process.env.GMAIL_FROM = "sender@gmail.com";
+    global.fetch = async (url) => {
+        if (url === "https://oauth2.googleapis.com/token") {
+            return { ok: false, status: 400, json: async () => ({ error: "invalid_grant" }) };
+        }
+        throw new Error(`Unexpected Gmail request: ${url}`);
+    };
     await assert.rejects(
         sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "BREVO_AUTH_FAILED" }
+        { code: "GMAIL_OAUTH_FAILED" }
     );
     assert.match(
-        getEmailDeliveryErrorMessage({ code: "BREVO_AUTH_FAILED" }),
-        /BREVO_API_KEY/
+        getEmailDeliveryErrorMessage({ code: "GMAIL_OAUTH_FAILED" }),
+        /refresh token/
     );
+
+    gmailRequests = [];
+    global.fetch = async (url, options) => {
+        gmailRequests.push({ url, options });
+        if (url === "https://oauth2.googleapis.com/token") {
+            return {
+                ok: true,
+                status: 200,
+                json: async () => ({ access_token: "test-access-token", expires_in: 3600 })
+            };
+        }
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({ id: "test-gmail-message-id" })
+        };
+    };
+    await sendOtpEmail({ name: "<User>", email: "user@example.com" }, "123456", 10);
+    assert.equal(gmailRequests[0].url, "https://oauth2.googleapis.com/token");
+    const oauthPayload = new URLSearchParams(gmailRequests[0].options.body);
+    assert.equal(oauthPayload.get("client_id"), "test-client-id");
+    assert.equal(oauthPayload.get("refresh_token"), "test-refresh-token");
+    assert.equal(oauthPayload.get("grant_type"), "refresh_token");
+    assert.equal(
+        gmailRequests[1].url,
+        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
+    );
+    assert.equal(gmailRequests[1].options.headers.Authorization, "Bearer test-access-token");
+    const gmailPayload = JSON.parse(gmailRequests[1].options.body);
+    const rawEmail = Buffer.from(gmailPayload.raw, "base64url").toString("utf8");
+    assert.match(rawEmail, /From: sender@gmail\.com/);
+    assert.match(rawEmail, /To: user@example\.com/);
+    const plainBody = rawEmail.match(
+        /Content-Type: text\/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n--gmail-otp-/
+    )?.[1];
+    const htmlBody = rawEmail.match(
+        /Content-Type: text\/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n([\s\S]*?)\r\n--gmail-otp-/
+    )?.[1];
+    assert.equal(
+        Buffer.from(plainBody.replace(/\s/g, ""), "base64").toString("utf8"),
+        "Your PlayTime login code is 123456. It expires in 10 minutes. If you did not request this, secure your account immediately."
+    );
+    assert.match(
+        Buffer.from(htmlBody.replace(/\s/g, ""), "base64").toString("utf8"),
+        /<p>Hello &lt;User&gt;,<\/p>/
+    );
+
     global.fetch = async () => ({ ok: false, status: 403 });
     await assert.rejects(
         sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
-        { code: "BREVO_SENDER_REJECTED" }
+        { code: "GMAIL_API_FORBIDDEN" }
+    );
+    assert.match(
+        getEmailDeliveryErrorMessage({ code: "GMAIL_API_FORBIDDEN" }),
+        /gmail.send permission/
+    );
+    global.fetch = async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({})
+    });
+    await assert.rejects(
+        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
+        { code: "GMAIL_API_REQUEST_FAILED" }
     );
 } finally {
     global.fetch = originalFetch;
@@ -300,8 +375,6 @@ const originalSetImmediate = global.setImmediate;
 const startSmtpEnvironment = Object.fromEntries(
     mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
-const startBrevoApiKey = process.env.BREVO_API_KEY;
-const startBrevoFrom = process.env.BREVO_FROM;
 let sentLoginEmail;
 let createdChallenge;
 let updatedLoginEvent;
@@ -368,8 +441,7 @@ process.env.SMTP_PORT = "587";
 process.env.SMTP_USER = "sender@gmail.com";
 process.env.SMTP_PASS = "test-app-password";
 process.env.SMTP_FROM = "sender@gmail.com";
-delete process.env.BREVO_API_KEY;
-delete process.env.BREVO_FROM;
+for (const key of gmailEnvironmentKeys) delete process.env[key];
 nodemailer.createTransport = () => ({
     sendMail: async (message) => { sentLoginEmail = message; }
 });
@@ -411,6 +483,47 @@ try {
     );
     assert.equal(updatedChallenge.update.$set.deliveryStatus, "sent");
     assert.equal(updatedLoginEvent.update.$set.status, "otp_required");
+
+    const savedTrustedDevices = startUser.trustedDevices;
+    startUser.trustedDevices = [];
+    startUser.save = async () => {};
+    const linkResponse = {
+        ...loginResponse,
+        statusCode: 200,
+        headers: {},
+        setHeader(name, value) {
+            this.headers[name] = value;
+        }
+    };
+    const emailLinkRequest = {
+        ...startRequest,
+        user: {
+            ...startRequest.user,
+            email_verified: true,
+            auth_time: Math.floor(Date.now() / 1000),
+            firebase: { sign_in_provider: "password" }
+        },
+        body: { ...startRequest.body, forceEmailOtp: false }
+    };
+    const previousChallenge = createdChallenge;
+    await startLogin(emailLinkRequest, linkResponse);
+    assert.equal(linkResponse.statusCode, 200);
+    assert.equal(linkResponse.payload.verified, true);
+    assert.match(linkResponse.headers["Set-Cookie"], /HttpOnly/i);
+    assert.equal(createdChallenge, previousChallenge);
+
+    const staleLinkResponse = { ...loginResponse, statusCode: 200, payload: undefined };
+    await startLogin({
+        ...emailLinkRequest,
+        user: {
+            ...emailLinkRequest.user,
+            auth_time: Math.floor(Date.now() / 1000) - 60 * 60 - 1
+        }
+    }, staleLinkResponse);
+    assert.equal(staleLinkResponse.statusCode, 202);
+    assert.equal(staleLinkResponse.payload.verificationMethod, "email_link");
+    assert.equal(createdChallenge, previousChallenge);
+    startUser.trustedDevices = savedTrustedDevices;
 } finally {
     User.findOneAndUpdate = originalStartUserFindOneAndUpdate;
     LoginEvent.countDocuments = originalStartCountDocuments;
@@ -426,10 +539,6 @@ try {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
     }
-    if (startBrevoApiKey === undefined) delete process.env.BREVO_API_KEY;
-    else process.env.BREVO_API_KEY = startBrevoApiKey;
-    if (startBrevoFrom === undefined) delete process.env.BREVO_FROM;
-    else process.env.BREVO_FROM = startBrevoFrom;
 }
 
 const originalResendChallengeFindOne = LoginChallenge.findOne;
@@ -439,8 +548,7 @@ const originalResendEventUpdateOne = LoginEvent.updateOne;
 const originalResendCreateTransport = nodemailer.createTransport;
 const originalResendSetImmediate = global.setImmediate;
 const resendSmtpEnvironment = Object.fromEntries(
-    ["SMTP_HOST", "SMTP_PORT", "SMTP_USER", "SMTP_PASS", "SMTP_FROM", "BREVO_API_KEY", "BREVO_FROM"]
-        .map((key) => [key, process.env[key]])
+    mailEnvironmentKeys.map((key) => [key, process.env[key]])
 );
 let resendEmail;
 let resendEventUpdate;
@@ -476,8 +584,7 @@ process.env.SMTP_PORT = "587";
 process.env.SMTP_USER = "sender@gmail.com";
 process.env.SMTP_PASS = "test-app-password";
 process.env.SMTP_FROM = "sender@gmail.com";
-delete process.env.BREVO_API_KEY;
-delete process.env.BREVO_FROM;
+for (const key of gmailEnvironmentKeys) delete process.env[key];
 nodemailer.createTransport = () => ({
     sendMail: async (message) => { resendEmail = message; }
 });
@@ -692,6 +799,7 @@ try {
     ]);
     assert.deepEqual(loginEventQuery.createdAt.$gte, new Date("2026-12-17T11:00:00.000Z"));
     assert(LoginEvent.schema.path("status").enumValues.includes("otp_delivery_pending"));
+    assert(LoginEvent.schema.path("status").enumValues.includes("email_link_required"));
     assert(LoginEvent.schema.path("status").enumValues.includes("authenticator_enrolled"));
 } finally {
     LoginEvent.countDocuments = originalCountDocuments;
