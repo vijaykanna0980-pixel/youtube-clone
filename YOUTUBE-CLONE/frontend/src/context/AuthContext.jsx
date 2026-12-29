@@ -10,6 +10,7 @@ import {
     onAuthStateChanged,
     isSignInWithEmailLink,
     sendSignInLinkToEmail,
+    signInWithCustomToken,
     signInWithEmailLink,
     signOut,
     updateProfile
@@ -58,7 +59,7 @@ export function AuthProvider({ children }) {
         if (!auth) throw new Error(authConfigurationError);
 
         await sendSignInLinkToEmail(auth, normalizedEmail, {
-            url: `${window.location.origin}/`,
+            url: `${window.location.origin}${import.meta.env.BASE_URL}`,
             handleCodeInApp: true
         });
 
@@ -260,6 +261,25 @@ export function AuthProvider({ children }) {
         }
     };
 
+    const completeEmailOtpSignIn = async (customToken) => {
+        if (!auth) throw new Error(authConfigurationError);
+        if (!customToken) throw new Error("The email code could not be verified. Request a new code.");
+
+        authActionRef.current = true;
+        setLoading(true);
+        setSecurityError("");
+        try {
+            const result = await signInWithCustomToken(auth, customToken);
+            registrationInProgressRef.current = false;
+            sessionResultRef.current = null;
+            processingRef.current = null;
+            firebaseUserRef.current = result.user;
+            return await establishSession(result.user, { isRegistration: false });
+        } finally {
+            authActionRef.current = false;
+        }
+    };
+
     const resendEmailLink = async () => {
         const email = firebaseUserRef.current?.email ||
             window.localStorage.getItem(EMAIL_LINK_EMAIL_KEY);
@@ -320,6 +340,7 @@ export function AuthProvider({ children }) {
                 register,
                 login,
                 completeEmailLinkSignIn,
+                completeEmailOtpSignIn,
                 logout,
                 resendEmailLink,
                 retryLoginVerification,

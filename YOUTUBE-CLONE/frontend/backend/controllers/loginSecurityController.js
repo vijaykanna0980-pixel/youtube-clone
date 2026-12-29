@@ -1,6 +1,8 @@
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const mongoose = require("mongoose");
+const firebaseApp = require("../config/firebaseAdmin");
+const { getAuth } = require("firebase-admin/auth");
 const LoginChallenge = require("../models/LoginChallenge");
 const LoginEvent = require("../models/LoginEvent");
 const User = require("../models/user");
@@ -38,6 +40,7 @@ const FAILED_PASSWORD_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_CODES_PER_HOUR = 5;
 const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
 const EMAIL_AUTH_MAX_AGE_MS = 60 * 60 * 1000;
+const EMAIL_OTP_AUTH_MAX_AGE_MS = 10 * 60 * 1000;
 const SMTP_CONNECTION_ERROR_CODES = new Set([
     "ETIMEDOUT",
     "ECONNECTION",
@@ -109,7 +112,7 @@ const getMailer = () => {
         ["SMTP_FROM", SMTP_FROM]
     ].filter(([, value]) => !value).map(([key]) => key);
     if (missingConfiguration.length) {
-        const error = new Error("Email OTP delivery is not configured on the backend");
+        const error = new Error("Email security code delivery is not configured on the backend");
         error.code = "SMTP_EMAIL_NOT_CONFIGURED";
         error.missingConfiguration = missingConfiguration;
         throw error;
@@ -140,10 +143,10 @@ const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (character
 })[character]);
 
 const sendOtpEmail = async (user, otp, expiryMinutes) => {
-    const subject = "PlayTime login verification code";
-    const text = `Your PlayTime login code is ${otp}. It expires in ${expiryMinutes} minutes. If you did not request this, secure your account immediately.`;
+    const subject = "PlayTime login security code";
+    const text = `Your PlayTime security code is ${otp}. It expires in ${expiryMinutes} minutes. If you did not request this, secure your account immediately.`;
     const html = `<p>Hello ${escapeHtml(user.name)},</p>
-            <p>Your PlayTime login verification code is:</p>
+            <p>Your PlayTime security code is:</p>
             <p style="font-size:24px;font-weight:bold;letter-spacing:5px">${otp}</p>
             <p>This code expires in ${expiryMinutes} minutes. If you did not request it, secure your account immediately.</p>`;
     const { from, transporter } = getMailer();
@@ -175,7 +178,7 @@ const deliverLoginOtp = async (challenge, user, otp, expiryMinutes) => {
         } catch (statusError) {
             console.error("Unable to record login email delivery failure:", statusError);
         }
-        return;
+        return false;
     }
 
     try {
@@ -192,6 +195,7 @@ const deliverLoginOtp = async (challenge, user, otp, expiryMinutes) => {
     } catch (error) {
         console.error("Unable to record successful login email delivery:", error);
     }
+    return true;
 };
 
 const queueLoginOtpDelivery = (challenge, user, otp, expiryMinutes) => {
@@ -323,11 +327,18 @@ const startLogin = async (req, res) => {
         const emailLinkAuthTime = Number(req.user.auth_time) * 1000;
         const hasRecentVerifiedEmailAuth =
             req.user.email_verified === true &&
-            req.user.firebase?.sign_in_provider === "password" &&
+            ["password", "emailLink"].includes(req.user.firebase?.sign_in_provider) &&
             Number.isFinite(emailLinkAuthTime) &&
             emailLinkAuthTime <= now.getTime() &&
             now.getTime() - emailLinkAuthTime <= EMAIL_AUTH_MAX_AGE_MS;
-        if (hasRecentVerifiedEmailAuth) {
+        const hasRecentVerifiedEmailOtp =
+            req.user.email_verified === true &&
+            req.user.emailOtpVerified === true &&
+            req.user.firebase?.sign_in_provider === "custom" &&
+            Number.isFinite(emailLinkAuthTime) &&
+            emailLinkAuthTime <= now.getTime() &&
+            now.getTime() - emailLinkAuthTime <= EMAIL_OTP_AUTH_MAX_AGE_MS;
+        if (hasRecentVerifiedEmailAuth || hasRecentVerifiedEmailOtp) {
             const themePreference = applyAutomaticTheme(user, now);
             await setTrustedDevice(res, user, metadata, deviceToken, now);
             await LoginEvent.create({
@@ -594,7 +605,7 @@ const verifyLoginOtp = async (req, res) => {
         );
         if (!challenge) {
             return res.status(400).json({
-                message: "This verification code expired or can no longer be used. Sign in again to request a new code."
+                message: "This security code expired or can no longer be used. Sign in again to request a new code."
             });
         }
 
@@ -646,13 +657,13 @@ const verifyLoginOtp = async (req, res) => {
                 firebaseUid: req.user.uid,
                 status: challenge.method === "authenticator" ? "authenticator_failed" : "otp_failed",
                 relatedEventId: challenge.loginEventId,
-                failureReason: "Incorrect verification code",
+                failureReason: "Incorrect security code",
                 ...getEventMetadata(getLoginMetadata(req))
             });
             return res.status(400).json({
                 message: challenge.attempts >= MAX_OTP_ATTEMPTS
                     ? "Too many incorrect codes. Sign in again to request a new code."
-                    : `Incorrect code. ${MAX_OTP_ATTEMPTS - challenge.attempts} attempt(s) remain.`
+                    : `Incorrect security code. ${MAX_OTP_ATTEMPTS - challenge.attempts} attempt(s) remain.`
             });
         }
 
@@ -686,8 +697,8 @@ const verifyLoginOtp = async (req, res) => {
             themePreferenceSource: user.themePreferenceSource
         });
     } catch (error) {
-        console.error("Unable to verify login code:", error);
-        return res.status(500).json({ message: "Unable to verify the login code" });
+        console.error("Unable to verify login security code:", error);
+        return res.status(500).json({ message: "Unable to verify the security code" });
     }
 };
 
@@ -710,7 +721,7 @@ const resendLoginOtp = async (req, res) => {
         }
         const resendCount = Number(challenge.resendCount || 0);
         if (resendCount >= MAX_OTP_RESENDS) {
-            return res.status(429).json({ message: "No more codes can be sent for this login. Sign in again." });
+            return res.status(429).json({ message: "No more security codes can be sent for this login. Sign in again." });
         }
         const retryAfter = challenge.lastSentAt.getTime() + OTP_RESEND_DELAY_MS - Date.now();
         if (challenge.deliveryStatus !== "failed" && retryAfter > 0) {
@@ -747,7 +758,157 @@ const resendLoginOtp = async (req, res) => {
         });
     } catch (error) {
         console.error("Unable to resend login verification:", error);
-        return res.status(500).json({ message: "Unable to resend the verification code" });
+        return res.status(500).json({ message: "Unable to resend the security code" });
+    }
+};
+
+const requestEmailOtpSignIn = async (req, res) => {
+    const email = String(req.body?.email || "").trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+        return res.status(400).json({ message: "Enter a valid email address." });
+    }
+
+    try {
+        const firebaseAuth = getAuth(firebaseApp);
+        let firebaseUser;
+        try {
+            firebaseUser = await firebaseAuth.getUserByEmail(email);
+        } catch (error) {
+            if (error.code !== "auth/user-not-found") throw error;
+            return res.status(202).json({
+                challengeId: new mongoose.Types.ObjectId().toString(),
+                message: "If an account exists for this address, a security code has been sent."
+            });
+        }
+
+        const now = new Date();
+        const recentChallenges = await countRecentLoginCodes(firebaseUser.uid, now);
+        if (recentChallenges >= MAX_LOGIN_CODES_PER_HOUR) {
+            const activeChallenge = await LoginChallenge.findOne({
+                firebaseUid: firebaseUser.uid,
+                method: "email",
+                usedAt: null,
+                expiresAt: { $gt: now }
+            }).sort({ createdAt: -1 });
+            return res.status(202).json({
+                challengeId: activeChallenge?._id?.toString() || new mongoose.Types.ObjectId().toString(),
+                message: "If an account exists for this address, a security code has been sent."
+            });
+        }
+
+        const metadata = getLoginMetadata(req);
+        const loginEvent = await LoginEvent.create({
+            firebaseUid: firebaseUser.uid,
+            status: "otp_delivery_pending",
+            ...getEventMetadata(metadata)
+        });
+        await LoginChallenge.deleteMany({
+            firebaseUid: firebaseUser.uid,
+            usedAt: null
+        });
+
+        const otp = createOtp();
+        const otpSalt = crypto.randomBytes(16).toString("hex");
+        const expiryMinutes = getOtpExpiryMinutes();
+        const challenge = await LoginChallenge.create({
+            firebaseUid: firebaseUser.uid,
+            email,
+            loginEventId: loginEvent._id,
+            method: "email",
+            otpHash: hashOtp(otp, otpSalt),
+            otpSalt,
+            expiresAt: new Date(now.getTime() + expiryMinutes * 60 * 1000),
+            lastSentAt: now
+        });
+        const delivered = await deliverLoginOtp(
+            challenge,
+            { email, name: firebaseUser.displayName || "there" },
+            otp,
+            expiryMinutes
+        );
+        if (!delivered) {
+            const latestChallenge = await LoginChallenge.findById(challenge._id).select("deliveryError");
+            return res.status(503).json({
+                message: latestChallenge?.deliveryError || "The security code email could not be sent. Check the backend SMTP settings."
+            });
+        }
+
+        return res.status(202).json({
+            challengeId: challenge._id.toString(),
+            message: "If an account exists for this address, a security code has been sent."
+        });
+    } catch (error) {
+        console.error("Unable to request email-code sign-in:", error);
+        return res.status(500).json({ message: "Unable to send a sign-in code right now." });
+    }
+};
+
+const verifyEmailOtpSignIn = async (req, res) => {
+    const { challengeId, code } = req.body || {};
+    if (!mongoose.isValidObjectId(challengeId) || !/^\d{6}$/.test(String(code || "").trim())) {
+        return res.status(400).json({ message: "The security code is invalid or expired. Request a new code." });
+    }
+
+    try {
+        const now = new Date();
+        const challenge = await LoginChallenge.findOneAndUpdate(
+            {
+                _id: challengeId,
+                method: "email",
+                deliveryStatus: "sent",
+                usedAt: null,
+                expiresAt: { $gt: now },
+                attempts: { $lt: MAX_OTP_ATTEMPTS }
+            },
+            { $inc: { attempts: 1 } },
+            { returnDocument: "after" }
+        );
+        if (!challenge || !verifyOtpHash(String(code).trim(), challenge.otpSalt, challenge.otpHash)) {
+            if (challenge) {
+                if (challenge.attempts >= MAX_OTP_ATTEMPTS) {
+                    challenge.usedAt = now;
+                    await challenge.save();
+                }
+                await LoginEvent.create({
+                    firebaseUid: challenge.firebaseUid,
+                    status: "otp_failed",
+                    relatedEventId: challenge.loginEventId,
+                    failureReason: "Incorrect email sign-in code",
+                    ...getEventMetadata(getLoginMetadata(req))
+                });
+            }
+            return res.status(400).json({ message: "The security code is invalid or expired. Request a new code." });
+        }
+
+        const consumedChallenge = await LoginChallenge.findOneAndUpdate(
+            { _id: challenge._id, usedAt: null },
+            { $set: { usedAt: now } },
+            { returnDocument: "after" }
+        );
+        if (!consumedChallenge) {
+            return res.status(400).json({ message: "The security code is invalid or expired. Request a new code." });
+        }
+
+        const firebaseAuth = getAuth(firebaseApp);
+        const firebaseUser = await firebaseAuth.getUser(challenge.firebaseUid);
+        if (firebaseUser.disabled || firebaseUser.email?.toLowerCase() !== challenge.email.toLowerCase()) {
+            return res.status(400).json({ message: "The security code is invalid or expired. Request a new code." });
+        }
+        if (!firebaseUser.emailVerified) {
+            await firebaseAuth.updateUser(firebaseUser.uid, { emailVerified: true });
+        }
+
+        const customToken = await firebaseAuth.createCustomToken(firebaseUser.uid, {
+            emailOtpVerified: true
+        });
+        await LoginEvent.updateOne(
+            { _id: challenge.loginEventId, firebaseUid: challenge.firebaseUid },
+            { $set: { status: "verified", failureReason: "" } }
+        );
+        return res.json({ customToken });
+    } catch (error) {
+        console.error("Unable to complete email-code sign-in:", error);
+        return res.status(500).json({ message: "Unable to verify the security code right now." });
     }
 };
 
@@ -902,10 +1063,12 @@ module.exports = {
     getLoginOtpDeliveryStatus,
     getSecurityHistory,
     recordFailedPasswordLogin,
+    requestEmailOtpSignIn,
     resendLoginOtp,
     revokeTrustedDevice,
     sendOtpEmail,
     startLogin,
     updateThemePreference,
+    verifyEmailOtpSignIn,
     verifyLoginOtp
 };

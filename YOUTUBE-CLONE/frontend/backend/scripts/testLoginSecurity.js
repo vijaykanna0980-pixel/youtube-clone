@@ -15,13 +15,17 @@ const {
 const User = require("../models/user");
 const LoginEvent = require("../models/LoginEvent");
 const LoginChallenge = require("../models/LoginChallenge");
+const firebaseAdminApp = require("../config/firebaseAdmin");
+const { getAuth } = require("firebase-admin/auth");
 const requireTrustedDevice = require("../middleware/trustedDeviceMiddleware");
 const {
     countRecentLoginCodes,
     getEmailDeliveryErrorMessage,
+    requestEmailOtpSignIn,
     resendLoginOtp,
     sendOtpEmail,
     startLogin,
+    verifyEmailOtpSignIn,
     verifyLoginOtp
 } = require("../controllers/loginSecurityController");
 const {
@@ -248,8 +252,16 @@ const originalEventUpdateOne = LoginEvent.updateOne;
 const originalChallengeDeleteMany = LoginChallenge.deleteMany;
 const originalChallengeCreate = LoginChallenge.create;
 const originalChallengeUpdateOne = LoginChallenge.updateOne;
+const originalStartChallengeFindOneAndUpdate = LoginChallenge.findOneAndUpdate;
 const originalStartCreateTransport = nodemailer.createTransport;
 const originalSetImmediate = global.setImmediate;
+const firebaseAuth = getAuth(firebaseAdminApp);
+const originalFirebaseAuthMethods = {
+    getUserByEmail: firebaseAuth.getUserByEmail,
+    getUser: firebaseAuth.getUser,
+    createCustomToken: firebaseAuth.createCustomToken,
+    updateUser: firebaseAuth.updateUser
+};
 const startSmtpEnvironment = Object.fromEntries(
     smtpEnvironmentKeys.map((key) => [key, process.env[key]])
 );
@@ -389,6 +401,30 @@ try {
     assert.match(linkResponse.headers["Set-Cookie"], /HttpOnly/i);
     assert.equal(createdChallenge, previousChallenge);
 
+    for (const verifiedProvider of ["emailLink", "custom"]) {
+        const verifiedResponse = {
+            ...loginResponse,
+            statusCode: 200,
+            payload: undefined,
+            headers: {},
+            setHeader(name, value) {
+                this.headers[name] = value;
+            }
+        };
+        await startLogin({
+            ...emailLinkRequest,
+            user: {
+                ...emailLinkRequest.user,
+                ...(verifiedProvider === "custom" ? { emailOtpVerified: true } : {}),
+                firebase: { sign_in_provider: verifiedProvider }
+            }
+        }, verifiedResponse);
+        assert.equal(verifiedResponse.statusCode, 200);
+        assert.equal(verifiedResponse.payload.verified, true);
+        assert.match(verifiedResponse.headers["Set-Cookie"], /HttpOnly/i);
+        assert.equal(createdChallenge, previousChallenge);
+    }
+
     const staleLinkResponse = { ...loginResponse, statusCode: 200, payload: undefined };
     await startLogin({
         ...emailLinkRequest,
@@ -411,6 +447,53 @@ try {
     }, externalProviderResponse);
     assert.equal(externalProviderResponse.statusCode, 202);
     assert.equal(externalProviderResponse.payload.verificationMethod, "email_link");
+
+    firebaseAuth.getUserByEmail = async (email) => ({
+        uid: startUser.firebaseUid,
+        email,
+        emailVerified: true,
+        disabled: false,
+        displayName: startUser.name
+    });
+    const otpRequestResponse = { ...loginResponse, statusCode: 200, payload: undefined };
+    await requestEmailOtpSignIn({
+        body: { email: startUser.email },
+        ip: "127.0.0.1",
+        headers: { "user-agent": "Mozilla/5.0 Chrome/131.0.0.0" }
+    }, otpRequestResponse);
+    assert.equal(otpRequestResponse.statusCode, 202);
+    assert.equal(createdChallenge.email, startUser.email);
+    const fallbackOtp = sentLoginEmail.text.match(/\b\d{6}\b/)?.[0];
+    assert.equal(
+        verifyOtpHash(fallbackOtp, createdChallenge.otpSalt, createdChallenge.otpHash),
+        true
+    );
+
+    firebaseAuth.getUser = async (uid) => ({
+        uid,
+        email: startUser.email,
+        emailVerified: true,
+        disabled: false
+    });
+    firebaseAuth.createCustomToken = async (uid, claims) => {
+        assert.equal(uid, startUser.firebaseUid);
+        assert.equal(claims.emailOtpVerified, true);
+        return "test-email-otp-custom-token";
+    };
+    LoginChallenge.findOneAndUpdate = async () => ({
+        ...createdChallenge,
+        attempts: 1,
+        usedAt: null,
+        save: async () => {}
+    });
+    const otpVerifyResponse = { ...loginResponse, statusCode: 200, payload: undefined };
+    await verifyEmailOtpSignIn({
+        body: { challengeId: createdChallenge._id, code: fallbackOtp },
+        ip: "127.0.0.1",
+        headers: { "user-agent": "Mozilla/5.0 Chrome/131.0.0.0" }
+    }, otpVerifyResponse);
+    assert.equal(otpVerifyResponse.statusCode, 200);
+    assert.equal(otpVerifyResponse.payload.customToken, "test-email-otp-custom-token");
     startUser.trustedDevices = savedTrustedDevices;
 } finally {
     User.findOneAndUpdate = originalStartUserFindOneAndUpdate;
@@ -420,8 +503,10 @@ try {
     LoginChallenge.deleteMany = originalChallengeDeleteMany;
     LoginChallenge.create = originalChallengeCreate;
     LoginChallenge.updateOne = originalChallengeUpdateOne;
+    LoginChallenge.findOneAndUpdate = originalStartChallengeFindOneAndUpdate;
     nodemailer.createTransport = originalStartCreateTransport;
     global.setImmediate = originalSetImmediate;
+    Object.assign(firebaseAuth, originalFirebaseAuthMethods);
     delete global.queuedLoginDelivery;
     for (const [key, value] of Object.entries(startSmtpEnvironment)) {
         if (value === undefined) delete process.env[key];

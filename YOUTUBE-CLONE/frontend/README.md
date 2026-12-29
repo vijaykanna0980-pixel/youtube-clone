@@ -176,17 +176,18 @@ verification trusts that browser for 30 days by default.
 Enable **Email/Password** and **Email link (passwordless sign-in)** in Firebase
 Authentication. Add the deployed frontend host (for example,
 `youtube-clone-11.onrender.com`) to Authentication **Settings → Authorized
-domains**; add `localhost` for local development if needed. The frontend uses
-Firebase Authentication's `sendSignInLinkToEmail` to send and complete
-passwordless sign-in links. This requires no Gmail API or backend email
-credentials. Firebase Spark's built-in email sending quota still applies; code
-cannot raise that Firebase project limit. If Firebase reports that the quota is
-reached, wait for its reset or move the project to a plan with higher limits.
-If the link is opened on another device, the user must enter the email address
-that received it.
+domains**; add `localhost` for local development if needed. The frontend first uses Firebase Authentication's `sendSignInLinkToEmail` for
+passwordless sign-in. If the link cannot be used, the login page offers an
+email-code fallback for existing Firebase accounts. The backend sends that
+code through SMTP and exchanges a verified code for a Firebase custom-token
+session. The fallback requires `FIREBASE_SERVICE_ACCOUNT_JSON` and the SMTP
+settings below in the backend host environment. Firebase email-link sign-in
+still uses Firebase's built-in email delivery quota; SMTP does not change that
+quota. If the link is opened on another device, the user must enter the email
+address that received it.
 
-The backend retains SMTP settings for legacy email delivery paths. For Gmail
-SMTP use
+SMTP settings belong in the backend environment, not the frontend or Firebase
+web configuration. For Gmail SMTP use
 `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, the full Gmail address for both
 `SMTP_USER` and `SMTP_FROM`, and a Google App Password for `SMTP_PASS` (not the
 regular account password). Spaces copied from Google are removed automatically.

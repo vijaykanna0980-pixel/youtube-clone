@@ -9,10 +9,10 @@ const API = `${API_ORIGIN}/api/users`;
 
 const statusLabels = {
     password_failed: "Password sign-in failed",
-    otp_required: "New login verification requested",
-    otp_delivery_failed: "Verification email delivery failed",
-    otp_rate_limited: "Login verification rate limit reached",
-    otp_failed: "Incorrect verification code",
+    otp_required: "New login security code requested",
+    otp_delivery_failed: "Security code email delivery failed",
+    otp_rate_limited: "Login security code rate limit reached",
+    otp_failed: "Incorrect security code",
     authenticator_setup_required: "Authenticator setup required",
     authenticator_setup_failed: "Authenticator setup failed",
     authenticator_enrolled: "Authenticator enrolled",
@@ -171,17 +171,17 @@ function Security() {
             </section>
 
             <section className="security-panel">
-                <h2>Email login verification</h2>
+                <h2>Email security code</h2>
                 <p>
-                    Each email/password sign-in requires a one-time code sent to
+                    Each email/password sign-in requires a security code sent to
                     your registered email address ({user.email}). A saved, trusted
-                    browser session may be restored without another code.
+                    browser session may be restored without another security code.
                 </p>
             </section>
 
             <section className="security-panel">
                 <h2>Trusted devices</h2>
-                <p>Trust lasts for the configured period. Removing a device requires a new email code the next time it signs in.</p>
+                <p>Trust lasts for the configured period. Removing a device requires a new email security code the next time it signs in.</p>
                 {loading ? <p>Loading trusted devices...</p> : devices.length === 0 ? (
                     <p>No trusted devices yet.</p>
                 ) : (

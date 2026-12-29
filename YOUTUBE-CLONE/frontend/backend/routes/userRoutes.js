@@ -18,14 +18,18 @@ const {
     confirmAuthenticatorEnrollment,
     enableAuthenticator,
     recordFailedPasswordLogin,
+    requestEmailOtpSignIn,
     resendLoginOtp,
     revokeTrustedDevice,
     startLogin,
     updateThemePreference,
+    verifyEmailOtpSignIn,
     verifyLoginOtp
 } = require("../controllers/loginSecurityController");
 
 router.post("/security/attempt", recordFailedPasswordLogin);
+router.post("/security/email-code", requestEmailOtpSignIn);
+router.post("/security/email-code/verify", verifyEmailOtpSignIn);
 router.post("/profile", verifyToken, createUser);
 router.post("/security/login", verifyToken, startLogin);
 router.get("/security/delivery/:challengeId", verifyToken, getLoginOtpDeliveryStatus);
