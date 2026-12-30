@@ -41,6 +41,10 @@ const MAX_LOGIN_CODES_PER_HOUR = 5;
 const LOGIN_CODE_WINDOW_MS = 60 * 60 * 1000;
 const EMAIL_AUTH_MAX_AGE_MS = 60 * 60 * 1000;
 const EMAIL_OTP_AUTH_MAX_AGE_MS = 10 * 60 * 1000;
+const FIREBASE_ADMIN_CREDENTIAL_ERROR_CODES = new Set([
+    "app/invalid-credential",
+    "auth/invalid-credential"
+]);
 const SMTP_CONNECTION_ERROR_CODES = new Set([
     "ETIMEDOUT",
     "ECONNECTION",
@@ -84,6 +88,10 @@ const getEmailDeliveryErrorMessage = (error) => {
         return `SMTP email delivery is not configured. Missing backend setting(s): ${error.missingConfiguration.join(", ")}.`;
     }
 
+    if (error.code === "SMTP_FROM_MISMATCH") {
+        return "For Gmail SMTP, SMTP_FROM must be the same email address as SMTP_USER. Update the backend environment and restart the service.";
+    }
+
     if (error.code === "EAUTH" || error.responseCode === 535) {
         if (/gmail|googlemail/i.test(process.env.SMTP_HOST || "")) {
             return "Gmail rejected the SMTP sign-in. Use your full Gmail address as SMTP_USER and SMTP_FROM, and a Google App Password (not your normal Gmail password) as SMTP_PASS. Enable 2-Step Verification, create an App Password in your Google Account, then set SMTP_HOST=smtp.gmail.com and SMTP_PORT=587 in the backend deployment.";
@@ -115,6 +123,13 @@ const getMailer = () => {
         const error = new Error("Email security code delivery is not configured on the backend");
         error.code = "SMTP_EMAIL_NOT_CONFIGURED";
         error.missingConfiguration = missingConfiguration;
+        throw error;
+    }
+
+    const fromAddress = SMTP_FROM.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+    if (isGmail && fromAddress?.toLowerCase() !== SMTP_USER.toLowerCase()) {
+        const error = new Error("Gmail SMTP sender must match the authenticated account");
+        error.code = "SMTP_FROM_MISMATCH";
         throw error;
     }
 
@@ -838,6 +853,11 @@ const requestEmailOtpSignIn = async (req, res) => {
             message: "If an account exists for this address, a security code has been sent."
         });
     } catch (error) {
+        if (FIREBASE_ADMIN_CREDENTIAL_ERROR_CODES.has(error.code)) {
+            return res.status(503).json({
+                message: "Email-code sign-in is unavailable. Configure FIREBASE_SERVICE_ACCOUNT_JSON for this Firebase project in the backend environment."
+            });
+        }
         console.error("Unable to request email-code sign-in:", error);
         return res.status(500).json({ message: "Unable to send a sign-in code right now." });
     }

@@ -220,6 +220,16 @@ try {
     assert.equal(smtpOptions.requireTLS, true);
     assert.equal(smtpOptions.auth.pass, "testapppassword");
 
+    process.env.SMTP_FROM = "different@gmail.com";
+    await assert.rejects(
+        sendOtpEmail({ name: "User", email: "user@example.com" }, "123456", 10),
+        { code: "SMTP_FROM_MISMATCH" }
+    );
+    assert.match(
+        getEmailDeliveryErrorMessage({ code: "SMTP_FROM_MISMATCH" }),
+        /SMTP_FROM must be the same email address as SMTP_USER/
+    );
+
     for (const key of Object.keys(mailEnvironment)) delete process.env[key];
     nodemailer.createTransport = originalCreateTransport;
     process.env.SMTP_HOST = "smtp.gmail.com";
@@ -494,6 +504,20 @@ try {
     }, otpVerifyResponse);
     assert.equal(otpVerifyResponse.statusCode, 200);
     assert.equal(otpVerifyResponse.payload.customToken, "test-email-otp-custom-token");
+
+    firebaseAuth.getUserByEmail = async () => {
+        const error = new Error("Missing Firebase Admin credentials");
+        error.code = "app/invalid-credential";
+        throw error;
+    };
+    const adminConfigResponse = { ...loginResponse, statusCode: 200, payload: undefined };
+    await requestEmailOtpSignIn({
+        body: { email: startUser.email },
+        ip: "127.0.0.1",
+        headers: { "user-agent": "Mozilla/5.0 Chrome/131.0.0.0" }
+    }, adminConfigResponse);
+    assert.equal(adminConfigResponse.statusCode, 503);
+    assert.match(adminConfigResponse.payload.message, /FIREBASE_SERVICE_ACCOUNT_JSON/);
     startUser.trustedDevices = savedTrustedDevices;
 } finally {
     User.findOneAndUpdate = originalStartUserFindOneAndUpdate;
