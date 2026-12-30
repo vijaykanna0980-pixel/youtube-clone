@@ -277,6 +277,47 @@ const setTrustedDevice = async (res, user, metadata, previousToken, now) => {
     res.setHeader("Set-Cookie", createTrustedDeviceCookie(deviceToken, maxAge));
 };
 
+const syncLoginUser = async (firebaseUid, email, name, profileImage, emailVerified) => {
+    const update = {
+        $set: { name, email, profileImage }
+    };
+    const options = {
+        returnDocument: "after",
+        upsert: true,
+        runValidators: true,
+        setDefaultsOnInsert: true
+    };
+
+    try {
+        return await User.findOneAndUpdate({ firebaseUid }, update, options)
+            .select("+trustedDevices.tokenHash");
+    } catch (error) {
+        if (error.code !== 11000 || emailVerified !== true) throw error;
+
+        const existingUid = await User.findOne({ firebaseUid });
+        if (existingUid) throw error;
+
+        const existingEmail = await User.findOne({ email }).select("+trustedDevices.tokenHash");
+        if (!existingEmail) throw error;
+
+        const linkedUser = await User.findOneAndUpdate(
+            { _id: existingEmail._id, firebaseUid: existingEmail.firebaseUid },
+            {
+                $set: {
+                    firebaseUid,
+                    name: name === "User" ? existingEmail.name || name : name,
+                    email,
+                    profileImage: profileImage || existingEmail.profileImage || "",
+                    trustedDevices: []
+                }
+            },
+            { returnDocument: "after", runValidators: true }
+        ).select("+trustedDevices.tokenHash");
+        if (!linkedUser) throw error;
+        return linkedUser;
+    }
+};
+
 const startLogin = async (req, res) => {
     try {
         const email = String(req.user.email || "").trim().toLowerCase();
@@ -289,22 +330,7 @@ const startLogin = async (req, res) => {
             : req.user.picture || "";
         const forceEmailOtp = req.body?.forceEmailOtp === true;
         const [user, recentChallengesAtStart] = await Promise.all([
-            User.findOneAndUpdate(
-                { firebaseUid: req.user.uid },
-                {
-                    $set: {
-                        name,
-                        email,
-                        profileImage
-                    }
-                },
-                {
-                    returnDocument: "after",
-                    upsert: true,
-                    runValidators: true,
-                    setDefaultsOnInsert: true
-                }
-            ).select("+trustedDevices.tokenHash"),
+            syncLoginUser(req.user.uid, email, name, profileImage, req.user.email_verified),
             forceEmailOtp
                 ? countRecentLoginCodes(req.user.uid)
                 : Promise.resolve(null)

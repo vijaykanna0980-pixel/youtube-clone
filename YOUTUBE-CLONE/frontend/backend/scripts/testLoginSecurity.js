@@ -256,6 +256,7 @@ try {
 }
 
 const originalStartUserFindOneAndUpdate = User.findOneAndUpdate;
+const originalStartUserFindOne = User.findOne;
 const originalStartCountDocuments = LoginEvent.countDocuments;
 const originalEventCreate = LoginEvent.create;
 const originalEventUpdateOne = LoginEvent.updateOne;
@@ -458,6 +459,70 @@ try {
     assert.equal(externalProviderResponse.statusCode, 202);
     assert.equal(externalProviderResponse.payload.verificationMethod, "email_link");
 
+    const mockStartFindOneAndUpdate = User.findOneAndUpdate;
+    const mockStartFindOne = User.findOne;
+    const existingEmailUser = {
+        _id: "existing-user-record",
+        firebaseUid: "previous-firebase-uid",
+        email: startUser.email,
+        name: "Previous Name",
+        profileImage: "https://example.com/previous-avatar.png",
+        trustedDevices: [{ tokenHash: "old-device" }],
+        themePreference: "dark",
+        themePreferenceSource: "automatic",
+        save: async () => {}
+    };
+    const linkedUser = {
+        ...existingEmailUser,
+        firebaseUid: "current-firebase-uid",
+        trustedDevices: []
+    };
+    let userSyncCall = 0;
+    let linkedUserUpdate;
+    User.findOne = (filter) => {
+        if (filter.firebaseUid) return Promise.resolve(null);
+        return { select: async () => existingEmailUser };
+    };
+    User.findOneAndUpdate = (filter, update) => {
+        userSyncCall += 1;
+        if (userSyncCall === 1) {
+            return {
+                select: async () => {
+                    const error = new Error("Duplicate email");
+                    error.code = 11000;
+                    throw error;
+                }
+            };
+        }
+        linkedUserUpdate = { filter, update };
+        return { select: async () => linkedUser };
+    };
+    const migratedLoginResponse = {
+        ...loginResponse,
+        statusCode: 200,
+        payload: undefined,
+        headers: {},
+        setHeader(name, value) {
+            this.headers[name] = value;
+        }
+    };
+    await startLogin({
+        ...emailLinkRequest,
+        body: { ...emailLinkRequest.body, name: "", profileImage: "" },
+        user: {
+            ...emailLinkRequest.user,
+            uid: "current-firebase-uid",
+            firebase: { sign_in_provider: "emailLink" }
+        }
+    }, migratedLoginResponse);
+    assert.equal(migratedLoginResponse.statusCode, 200);
+    assert.equal(linkedUserUpdate.update.$set.firebaseUid, "current-firebase-uid");
+    assert.equal(linkedUserUpdate.update.$set.name, "Previous Name");
+    assert.equal(linkedUserUpdate.update.$set.profileImage, "https://example.com/previous-avatar.png");
+    assert.deepEqual(linkedUserUpdate.update.$set.trustedDevices, []);
+    User.findOneAndUpdate = mockStartFindOneAndUpdate;
+    User.findOne = mockStartFindOne;
+
     firebaseAuth.getUserByEmail = async (email) => ({
         uid: startUser.firebaseUid,
         email,
@@ -521,6 +586,7 @@ try {
     startUser.trustedDevices = savedTrustedDevices;
 } finally {
     User.findOneAndUpdate = originalStartUserFindOneAndUpdate;
+    User.findOne = originalStartUserFindOne;
     LoginEvent.countDocuments = originalStartCountDocuments;
     LoginEvent.create = originalEventCreate;
     LoginEvent.updateOne = originalEventUpdateOne;
