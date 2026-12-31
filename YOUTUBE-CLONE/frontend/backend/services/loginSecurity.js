@@ -167,7 +167,7 @@ const createTrustedDeviceCookie = (token, maxAge) => [
     `${DEVICE_COOKIE_NAME}=${encodeURIComponent(token)}`,
     "Path=/api",
     "HttpOnly",
-    "SameSite=Lax",
+    `SameSite=${process.env.NODE_ENV === "production" ? "None" : "Lax"}`,
     `Max-Age=${maxAge}`,
     ...(process.env.NODE_ENV === "production" ? ["Secure"] : [])
 ].join("; ");

@@ -33,6 +33,7 @@ const applyThemeToDocument = (theme) => {
 
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
+    const [account, setAccount] = useState(null);
     const [loading, setLoading] = useState(true);
     const [sessionStatus, setSessionStatus] = useState("checking");
     const [pendingLogin, setPendingLogin] = useState(null);
@@ -110,14 +111,24 @@ export function AuthProvider({ children }) {
                     });
                 }
                 setUser(null);
+                setAccount(null);
                 setPendingLogin({ ...data, isRegistration });
                 setSessionStatus("verification_required");
                 sessionResultRef.current = { uid: firebaseUser.uid, result: data };
                 return data;
             }
 
+            const accountResponse = await apiFetch(`${API}/me`, {
+                headers: { Authorization: `Bearer ${token}` }
+            });
+            const accountData = await accountResponse.json();
+            if (!accountResponse.ok) {
+                throw new Error(accountData.message || "Unable to load your account");
+            }
+
             setPendingLogin(null);
             setUser(firebaseUser);
+            setAccount(accountData);
             setSessionStatus("verified");
             registrationInProgressRef.current = false;
             applyTheme(data.themePreference);
@@ -131,6 +142,7 @@ export function AuthProvider({ children }) {
             return await promise;
         } catch (error) {
             setUser(null);
+            setAccount(null);
             setPendingLogin(null);
             setSessionStatus("error");
             setSecurityError(error.message);
@@ -165,6 +177,7 @@ export function AuthProvider({ children }) {
                     processingRef.current = null;
                     sessionResultRef.current = null;
                     setUser(null);
+                    setAccount(null);
                     setPendingLogin(null);
                     setSecurityError("");
                     setSessionStatus("signed_out");
@@ -321,6 +334,7 @@ export function AuthProvider({ children }) {
         firebaseUserRef.current = null;
         registrationInProgressRef.current = false;
         setUser(null);
+        setAccount(null);
         setPendingLogin(null);
         setSecurityError("");
         setSessionStatus("signed_out");
@@ -330,6 +344,7 @@ export function AuthProvider({ children }) {
         <AuthContext.Provider
             value={{
                 user,
+                account,
                 loading,
                 sessionStatus,
                 pendingLogin,

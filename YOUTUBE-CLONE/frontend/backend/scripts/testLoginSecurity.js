@@ -3,6 +3,7 @@ const nodemailer = require("nodemailer");
 const {
     DEVICE_COOKIE_NAME,
     applyAutomaticTheme,
+    createTrustedDeviceCookie,
     getCookieValue,
     getLoginMetadata,
     getThemeForLoginTime,
@@ -74,6 +75,18 @@ for (const [key, value] of Object.entries(originalSmtpEnvironment)) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
 }
+
+const originalNodeEnvironment = process.env.NODE_ENV;
+process.env.NODE_ENV = "production";
+const productionDeviceCookie = createTrustedDeviceCookie("trusted-token", 3600);
+assert.match(productionDeviceCookie, /SameSite=None/);
+assert.match(productionDeviceCookie, /; Secure/);
+process.env.NODE_ENV = "development";
+const developmentDeviceCookie = createTrustedDeviceCookie("trusted-token", 3600);
+assert.match(developmentDeviceCookie, /SameSite=Lax/);
+assert.doesNotMatch(developmentDeviceCookie, /; Secure/);
+if (originalNodeEnvironment === undefined) delete process.env.NODE_ENV;
+else process.env.NODE_ENV = originalNodeEnvironment;
 
 const automaticPreference = { themePreference: "dark", themePreferenceSource: "automatic" };
 assert.equal(applyAutomaticTheme(automaticPreference, new Date("2026-12-14T23:30:00.000Z")), "light");
