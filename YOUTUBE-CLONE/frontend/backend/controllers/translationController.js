@@ -17,7 +17,13 @@ const detectLanguage = async (req, res) => {
             headers: {
                 "Content-Type": "application/json"
             },
-            body: JSON.stringify({ q: text })
+            body: JSON.stringify({
+                q: text,
+                ...(process.env.TRANSLATION_API_KEY?.trim()
+                    ? { api_key: process.env.TRANSLATION_API_KEY.trim() }
+                    : {})
+            }),
+            signal: AbortSignal.timeout(15000)
         });
 
         if (!response.ok) {
@@ -46,15 +52,15 @@ const detectLanguage = async (req, res) => {
         });
     } catch (error) {
         console.error(error);
-        const errorCode = error && typeof error === "object"
-            ? error.cause?.code
-            : undefined;
-        const serviceUnavailable =
-            errorCode === "ECONNREFUSED" || errorCode === "ENOTFOUND";
+        const errorCode = error?.cause?.code;
+        const serviceUnavailable = [
+            "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT",
+            "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH"
+        ].includes(errorCode) || ["AbortError", "TimeoutError"].includes(error?.name);
 
         res.status(serviceUnavailable ? 503 : 502).json({
             message: serviceUnavailable
-                ? `Translation service is unavailable at ${detectionUrl}. Start LibreTranslate and try again.`
+                ? "Language detection service is unavailable. Check TRANSLATION_DETECT_URL and the translation service health."
                 : "Language detection failed because the translation service returned an invalid response."
         });
     }
@@ -88,8 +94,12 @@ const translateText = async (req, res) => {
                 q: text,
                 source: "auto",
                 target: targetLanguage,
-                format: "text"
-            })
+                format: "text",
+                ...(process.env.TRANSLATION_API_KEY?.trim()
+                    ? { api_key: process.env.TRANSLATION_API_KEY.trim() }
+                    : {})
+            }),
+            signal: AbortSignal.timeout(15000)
         });
 
         if (!response.ok) {
@@ -108,15 +118,15 @@ const translateText = async (req, res) => {
         res.json({ translatedText: data.translatedText });
     } catch (error) {
         console.error(error);
-        const errorCode = error && typeof error === "object"
-            ? error.cause?.code
-            : undefined;
-        const serviceUnavailable =
-            errorCode === "ECONNREFUSED" || errorCode === "ENOTFOUND";
+        const errorCode = error?.cause?.code;
+        const serviceUnavailable = [
+            "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT",
+            "ECONNRESET", "EHOSTUNREACH", "ENETUNREACH"
+        ].includes(errorCode) || ["AbortError", "TimeoutError"].includes(error?.name);
 
         res.status(serviceUnavailable ? 503 : 502).json({
             message: serviceUnavailable
-                ? `Translation service is unavailable at ${translationUrl}. Start LibreTranslate and try again.`
+                ? "Translation service is unavailable. Configure TRANSLATION_API_URL and check that the service is reachable from the backend."
                 : "Translation failed because the translation service returned an invalid response."
         });
     }

@@ -78,8 +78,12 @@ files that must survive restarts or redeployments.
 
 The comment translation feature sends requests from the frontend to the backend
 at `/api/translate`. The backend expects a LibreTranslate-compatible service to
-be available at `http://localhost:5001/translate`. Set `TRANSLATION_API_URL` in
-the backend environment to override that URL.
+be available at `http://localhost:5001/translate` for local development. Set
+`TRANSLATION_API_URL` in the backend environment to the provider's reachable
+`/translate` endpoint in production. Set `TRANSLATION_API_KEY` when the provider
+requires it; the backend sends that key only to the translation provider. The
+backend applies a 15-second timeout and returns a service-unavailable response
+when the configured provider cannot be reached.
 
 ## Comment safety and moderation
 

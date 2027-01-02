@@ -41,15 +41,11 @@ function Plans() {
 
     useEffect(() => {
         let active = true;
-        Promise.all([
-            getPaymentPlans(),
-            user ? getSubscriptionDashboard(user) : Promise.resolve(null)
-        ])
-            .then(([result, dashboard]) => {
+        getPaymentPlans()
+            .then((result) => {
                 if (!active) return;
                 setPlans(result.plans || []);
                 setCurrency(result.currency || "INR");
-                setCurrentPlan(dashboard?.subscription?.plan || "free");
             })
             .catch((requestError) => {
                 if (active) setError(requestError.message || "Unable to load plans");
@@ -57,6 +53,18 @@ function Plans() {
             .finally(() => {
                 if (active) setLoading(false);
             });
+
+        if (user) {
+            getSubscriptionDashboard(user)
+                .then((dashboard) => {
+                    if (active) setCurrentPlan(dashboard?.subscription?.plan || "free");
+                })
+                .catch((requestError) => {
+                    if (active) setError(requestError.message || "Unable to load your subscription");
+                });
+        } else {
+            setCurrentPlan("free");
+        }
 
         return () => {
             active = false;
