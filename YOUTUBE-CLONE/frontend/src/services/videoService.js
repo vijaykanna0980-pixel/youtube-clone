@@ -66,6 +66,48 @@ export const uploadVideo = async (formData, user) => {
     return data;
 };
 
+export const uploadVideoWithProgress = async (formData, user, onProgress) => {
+    const token = await user.getIdToken(true);
+    return new Promise((resolve, reject) => {
+        try {
+            const request = new XMLHttpRequest();
+            request.open("POST", `${API}/upload`);
+            request.withCredentials = true;
+            request.setRequestHeader("Authorization", `Bearer ${token}`);
+            request.upload.addEventListener("progress", (event) => {
+                if (event.lengthComputable) {
+                    onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+                }
+            });
+            request.upload.addEventListener("load", () => onProgress(100));
+            request.addEventListener("load", () => {
+                const isJson = request.getResponseHeader("content-type")?.includes("application/json");
+                let data;
+                try {
+                    data = isJson ? JSON.parse(request.responseText) : {};
+                } catch {
+                    reject(new Error("The server returned an invalid upload response."));
+                    return;
+                }
+                if (!isJson) {
+                    reject(new Error("The API returned an HTML page instead of upload data. Check the backend URL."));
+                    return;
+                }
+                if (request.status < 200 || request.status >= 300) {
+                    reject(new Error(data.message || "Upload failed"));
+                    return;
+                }
+                resolve(data);
+            });
+            request.addEventListener("error", () => reject(new Error("Upload failed. Check your connection and try again.")));
+            request.addEventListener("abort", () => reject(new Error("Upload was cancelled.")));
+            request.send(formData);
+        } catch (error) {
+            reject(error);
+        }
+    });
+};
+
 export const increaseViews = async (id) => {
     const response = await apiFetch(`${API}/${id}/view`, {
         method: "POST"

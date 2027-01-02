@@ -173,9 +173,14 @@ function AppLayout() {
                     {user ? (
                         <>
                             <Link className="header-create-button" to="/upload"><AppIcon name="upload" size={16} /> Create</Link>
-                            <button className="header-avatar" type="button" onClick={handleLogout} title="Sign out">
+                            <Link
+                                className="header-avatar"
+                                to="/profile/security"
+                                aria-label="Open account profile and security"
+                                title="Account profile and security"
+                            >
                                 {(user.displayName || user.email || "U").charAt(0).toUpperCase()}
-                            </button>
+                            </Link>
                         </>
                     ) : (
                         <>

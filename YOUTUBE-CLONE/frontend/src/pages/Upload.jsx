@@ -2,8 +2,7 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { apiFetch } from "../services/apiClient";
-import { API_ORIGIN } from "../services/apiOrigin";
+import { uploadVideoWithProgress } from "../services/videoService";
 
 function Upload() {
   const navigate = useNavigate();
@@ -17,6 +16,7 @@ function Upload() {
   const [video, setVideo] = useState(null);
   const [thumbnail, setThumbnail] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [message, setMessage] = useState("");
 
   const handleUpload = async (e) => {
@@ -34,9 +34,8 @@ function Upload() {
 
     try {
       setLoading(true);
+      setUploadProgress(0);
       setMessage("");
-
-      const token = await user.getIdToken();
 
       const formData = new FormData();
       formData.append("title", title);
@@ -50,23 +49,9 @@ function Upload() {
         formData.append("thumbnail", thumbnail);
       }
 
-      const response = await apiFetch(
-        `${API_ORIGIN}/api/videos/upload`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-          body: formData,
-        }
-      );
+      await uploadVideoWithProgress(formData, user, setUploadProgress);
 
-      const data = await response.json();
-
-      if (!response.ok) {
-        throw new Error(data.message || "Upload failed");
-      }
-
+      setUploadProgress(100);
       setMessage("Video uploaded successfully!");
 
       setTimeout(() => {
@@ -166,8 +151,27 @@ function Upload() {
             <p className="upload-message">{message}</p>
           )}
 
+          {loading && (
+            <div className="upload-progress-container" aria-live="polite">
+              <label htmlFor="video-upload-progress">
+                {uploadProgress < 100
+                  ? `Uploading video: ${uploadProgress}%`
+                  : "Upload complete. Preparing video qualities..."}
+              </label>
+              <progress
+                id="video-upload-progress"
+                className="upload-progress"
+                max="100"
+                value={uploadProgress}
+              />
+              <span>{uploadProgress}%</span>
+            </div>
+          )}
+
           <button type="submit" disabled={loading}>
-            {loading ? "Uploading and preparing qualities..." : "Upload Video"}
+            {loading
+              ? uploadProgress < 100 ? `Uploading ${uploadProgress}%...` : "Preparing video qualities..."
+              : "Upload Video"}
           </button>
 
         </form>
