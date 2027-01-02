@@ -119,6 +119,7 @@ function Comments({ videoId }) {
                     },
                     body: JSON.stringify({
                         text: comment.text,
+                        sourceLanguage: comment.language || "en",
                         targetLanguage
                     })
                 }

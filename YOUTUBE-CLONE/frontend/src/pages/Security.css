@@ -24,6 +24,15 @@
     color: var(--muted);
 }
 
+.security-sign-out {
+    margin-top: 12px;
+    padding: 9px 14px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-hover);
+    color: var(--text);
+}
+
 .security-eyebrow {
     color: var(--accent) !important;
     font-size: 13px;

@@ -94,6 +94,16 @@ function Security() {
         }
     };
 
+    const handleSignOut = async () => {
+        setError("");
+        try {
+            await logout();
+            navigate("/login", { replace: true });
+        } catch (logoutError) {
+            setError(logoutError.message || "Unable to sign out");
+        }
+    };
+
     const handleRevokeDevice = async (device) => {
         if (!window.confirm(`Remove trust for ${device.browser.name} on this device?`)) return;
         setBusyDeviceId(String(device.id));
@@ -127,6 +137,9 @@ function Security() {
                 <p className="security-eyebrow">Account</p>
                 <h1>Security and appearance</h1>
                 <p>Review sign-ins, manage trusted devices, and set your theme.</p>
+                <button className="security-sign-out" type="button" onClick={handleSignOut}>
+                    Sign out
+                </button>
             </header>
 
             {error && <p role="alert" className="security-error">{error}</p>}
