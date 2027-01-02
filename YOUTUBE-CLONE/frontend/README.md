@@ -148,6 +148,12 @@ must verify the actual bank/UPI receipt and approve it before membership is
 activated. Never approve a reference based only on the customer's submission.
 Direct UPI intents do not provide automatic payment confirmation.
 
+Razorpay Checkout is also available when both `RAZORPAY_KEY_ID` and
+`RAZORPAY_KEY_SECRET` are configured. Use Razorpay test-mode credentials while
+testing; only the public key ID is returned to the frontend. The backend creates
+the order and verifies the returned signature and captured payment before
+activating the subscription. The UPI path remains available independently.
+
 Paid subscriptions use calendar-month terms: one month, three months, or twelve
 months. Upgrades start immediately and replace unused time on the previous
 tier, same-plan renewals extend the current term, and paid downgrades are

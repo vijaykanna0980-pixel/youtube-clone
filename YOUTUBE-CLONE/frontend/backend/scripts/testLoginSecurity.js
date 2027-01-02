@@ -420,9 +420,9 @@ try {
     };
     const previousChallenge = createdChallenge;
     await startLogin(emailLinkRequest, linkResponse);
-    assert.equal(linkResponse.statusCode, 200);
-    assert.equal(linkResponse.payload.verified, true);
-    assert.match(linkResponse.headers["Set-Cookie"], /HttpOnly/i);
+    assert.equal(linkResponse.statusCode, 202);
+    assert.equal(linkResponse.payload.verificationRequired, true);
+    assert.equal(linkResponse.payload.verificationMethod, "email_link");
     assert.equal(createdChallenge, previousChallenge);
 
     for (const verifiedProvider of ["emailLink", "custom"]) {

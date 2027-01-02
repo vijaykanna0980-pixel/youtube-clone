@@ -131,6 +131,15 @@ const noUpiPlan = getPaymentConfig().plans
     .find((plan) => plan.plan === "bronze")
     .periods.find((period) => period.period === "monthly");
 assert.equal(noUpiPlan.checkoutEnabled, false);
+process.env.RAZORPAY_KEY_ID = "rzp_test_public";
+process.env.RAZORPAY_KEY_SECRET = "test-secret";
+const razorpayConfig = getPaymentConfig();
+assert.equal(razorpayConfig.razorpayEnabled, true);
+assert.equal(
+    razorpayConfig.plans.find((plan) => plan.plan === "bronze")
+        .periods.find((period) => period.period === "monthly").checkoutEnabled,
+    true
+);
 process.env.UPI_VPA = "merchant@example";
 const configuredPlans = getPaymentConfig().plans;
 const bronzeMonthly = configuredPlans

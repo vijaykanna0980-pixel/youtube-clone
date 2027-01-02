@@ -36,9 +36,20 @@ export const getPaymentPlans = async () => {
 export const getSubscriptionDashboard = (user) =>
     authenticatedRequest("/subscription", user, { method: "GET" });
 
-export const createPaymentOrder = (plan, billingPeriod, user) =>
+export const createPaymentOrder = (plan, billingPeriod, user, paymentMethod = "upi_manual") =>
     authenticatedRequest("/orders", user, {
-        body: { plan, billingPeriod }
+        body: { plan, billingPeriod, paymentMethod }
+    });
+
+export const verifyPayment = (orderId, paymentId, signature, user) =>
+    authenticatedRequest("/verify", user, {
+        body: { orderId, paymentId, signature }
+    });
+
+export const updatePaymentStatus = (orderId, status, user, reason = "", attemptPaymentId = "") =>
+    authenticatedRequest(`/orders/${encodeURIComponent(orderId)}/status`, user, {
+        method: "PATCH",
+        body: { status, reason, attemptPaymentId }
     });
 
 export const submitUpiReference = (orderId, utr, user) =>

@@ -40,6 +40,11 @@ const getPlans = (req, res) => {
         const config = getPaymentConfig();
         res.json({
             currency: config.currency,
+            paymentMethods: {
+                upiManual: Boolean(config.upiVpa),
+                razorpay: config.razorpayEnabled,
+                razorpayKeyId: config.razorpayEnabled ? config.keyId : ""
+            },
             plans: config.plans
         });
     } catch (error) {
@@ -78,6 +83,7 @@ const getSubscriptionDashboard = async (req, res) => {
 const createOrder = async (req, res) => {
     const plan = String(req.body?.plan || "").toLowerCase();
     const billingPeriod = String(req.body?.billingPeriod || "").toLowerCase();
+    const paymentMethod = String(req.body?.paymentMethod || "upi_manual");
     if (!PAID_PLANS.has(plan)) {
         return res.status(400).json({ message: "Select a valid paid plan" });
     }
@@ -98,6 +104,9 @@ const createOrder = async (req, res) => {
         }
 
         const config = getPaymentConfig();
+        if (!["upi_manual", "razorpay"].includes(paymentMethod)) {
+            return res.status(400).json({ message: "Select a supported payment method" });
+        }
         const selectedPlan = config.plans.find((item) => item.plan === plan);
         const selectedPeriod = selectedPlan?.periods.find(
             (item) => item.period === billingPeriod
@@ -108,9 +117,14 @@ const createOrder = async (req, res) => {
             });
         }
 
-        if (!config.upiVpa) {
+        if (paymentMethod === "upi_manual" && !config.upiVpa) {
             return res.status(503).json({
                 message: "Manual UPI payments are not configured on the server"
+            });
+        }
+        if (paymentMethod === "razorpay" && !config.razorpayEnabled) {
+            return res.status(503).json({
+                message: "Razorpay checkout is not configured on the server"
             });
         }
 
@@ -125,7 +139,19 @@ const createOrder = async (req, res) => {
                     ? "upgrade"
                     : "downgrade";
         const invoiceNumber = `MT-${new Date().toISOString().slice(0, 10).replace(/-/g, "")}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
-        const orderId = `UPI-${crypto.randomUUID()}`;
+        const gatewayOrder = paymentMethod === "razorpay"
+            ? await getGateway(config).orders.create({
+                amount: selectedPeriod.amount,
+                currency: config.currency,
+                receipt: invoiceNumber,
+                notes: {
+                    firebaseUid: req.user.uid,
+                    plan,
+                    billingPeriod
+                }
+            })
+            : null;
+        const orderId = gatewayOrder?.id || `UPI-${crypto.randomUUID()}`;
 
         await Payment.create({
             userId: user._id,
@@ -137,8 +163,21 @@ const createOrder = async (req, res) => {
             orderId,
             amount: selectedPeriod.amount,
             currency: config.currency,
-            paymentMethod: "upi_manual"
+            paymentMethod
         });
+
+        if (paymentMethod === "razorpay") {
+            return res.status(201).json({
+                paymentMethod,
+                orderId,
+                amount: selectedPeriod.amount,
+                currency: config.currency,
+                keyId: config.keyId,
+                invoiceNumber,
+                plan,
+                billingPeriod
+            });
+        }
 
         const paymentLink = new URLSearchParams({
             pa: config.upiVpa,
@@ -150,6 +189,7 @@ const createOrder = async (req, res) => {
         });
         const paymentQuery = paymentLink.toString();
         res.status(201).json({
+            paymentMethod,
             orderId,
             amount: selectedPeriod.amount,
             currency: config.currency,

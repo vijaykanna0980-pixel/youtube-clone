@@ -5,7 +5,9 @@ import {
     createPaymentOrder,
     getPaymentPlans,
     getSubscriptionDashboard,
-    submitUpiReference
+    submitUpiReference,
+    updatePaymentStatus,
+    verifyPayment
 } from "../services/paymentService";
 import "./Plans.css";
 
@@ -15,6 +17,16 @@ const billingPeriods = [
     { period: "quarterly", label: "Quarterly" },
     { period: "yearly", label: "Yearly" }
 ];
+const loadRazorpay = () => {
+    if (window.Razorpay) return Promise.resolve(true);
+    return new Promise((resolve) => {
+        const script = document.createElement("script");
+        script.src = "https://checkout.razorpay.com/v1/checkout.js";
+        script.onload = () => resolve(Boolean(window.Razorpay));
+        script.onerror = () => resolve(false);
+        document.body.appendChild(script);
+    });
+};
 
 const formatPrice = (amount, currency) => {
     if (amount === null || amount === undefined) return "Not configured";
@@ -28,6 +40,8 @@ function Plans() {
     const { user } = useAuth();
     const [plans, setPlans] = useState([]);
     const [currency, setCurrency] = useState("INR");
+    const [paymentMethods, setPaymentMethods] = useState({ upiManual: false, razorpay: false });
+    const [paymentMethod, setPaymentMethod] = useState("upi_manual");
     const [period, setPeriod] = useState("monthly");
     const [currentPlan, setCurrentPlan] = useState("free");
     const [selectedPlan, setSelectedPlan] = useState("");
@@ -46,6 +60,9 @@ function Plans() {
                 if (!active) return;
                 setPlans(result.plans || []);
                 setCurrency(result.currency || "INR");
+                const methods = result.paymentMethods || { upiManual: true, razorpay: false };
+                setPaymentMethods(methods);
+                setPaymentMethod(methods.upiManual ? "upi_manual" : "razorpay");
             })
             .catch((requestError) => {
                 if (active) setError(requestError.message || "Unable to load plans");
@@ -82,11 +99,65 @@ function Plans() {
         setSuccess("");
 
         try {
-            const order = await createPaymentOrder(plan.plan, period, user);
-            setManualOrder(order);
-            setUtr("");
+            const order = await createPaymentOrder(plan.plan, period, user, paymentMethod);
+            if (order.paymentMethod === "razorpay") {
+                const isLoaded = await loadRazorpay();
+                if (!isLoaded) throw new Error("Razorpay checkout could not load. Check your connection and retry.");
+                const checkout = new window.Razorpay({
+                    key: order.keyId,
+                    amount: order.amount,
+                    currency: order.currency,
+                    name: "PlayTime",
+                    description: `${order.plan} membership · ${order.billingPeriod}`,
+                    order_id: order.orderId,
+                    prefill: {
+                        name: user.displayName || "",
+                        email: user.email || ""
+                    },
+                    handler: async (result) => {
+                        try {
+                            const verified = await verifyPayment(
+                                order.orderId,
+                                result.razorpay_payment_id,
+                                result.razorpay_signature,
+                                user
+                            );
+                            setSuccess(verified.message || "Payment verified and membership activated.");
+                            setSelectedPlan("");
+                            getSubscriptionDashboard(user)
+                                .then((dashboard) => {
+                                    setCurrentPlan(dashboard.subscription?.plan || "free");
+                                })
+                                .catch(() => {});
+                        } catch (verificationError) {
+                            setError(verificationError.message || "Payment verification failed.");
+                        }
+                    },
+                    modal: {
+                        ondismiss: () => {
+                            updatePaymentStatus(order.orderId, "cancelled", user, "Checkout closed by customer")
+                                .catch(() => {});
+                        }
+                    },
+                    theme: { color: "#1c766e" }
+                });
+                checkout.on("payment.failed", (event) => {
+                    updatePaymentStatus(
+                        order.orderId,
+                        "failed",
+                        user,
+                        event.error?.description || "Payment failed",
+                        event.error?.metadata?.payment_id || ""
+                    ).catch(() => {});
+                    setError(event.error?.description || "Payment failed. You can try checkout again.");
+                });
+                checkout.open();
+            } else {
+                setManualOrder(order);
+                setUtr("");
+            }
         } catch (checkoutError) {
-            setError(checkoutError.message || "Unable to prepare UPI payment");
+            setError(checkoutError.message || "Unable to start checkout");
         } finally {
             setBusyPlan("");
         }
@@ -213,18 +284,36 @@ function Plans() {
                     ) : !user ? (
                         <Link className="primary-btn" to="/login">Sign in to continue</Link>
                     ) : selectedPeriodDetails?.checkoutEnabled ? (
-                        <button
-                            type="button"
-                            className="primary-btn"
-                            disabled={Boolean(busyPlan)}
-                            onClick={() => startCheckout(selectedPlanDetails)}
-                        >
-                            {busyPlan
-                                ? "Preparing UPI details..."
-                                : currentPlan === selectedPlan
-                                    ? `Continue to renew ${selectedPlan}`
-                                    : `Continue with ${selectedPlan}`}
-                        </button>
+                        <div className="selected-plan-checkout">
+                            {paymentMethods.upiManual && paymentMethods.razorpay && (
+                                <div className="billing-period-picker" role="group" aria-label="Payment method">
+                                    <button
+                                        type="button"
+                                        className={paymentMethod === "upi_manual" ? "selected" : ""}
+                                        aria-pressed={paymentMethod === "upi_manual"}
+                                        onClick={() => setPaymentMethod("upi_manual")}
+                                    >Manual UPI</button>
+                                    <button
+                                        type="button"
+                                        className={paymentMethod === "razorpay" ? "selected" : ""}
+                                        aria-pressed={paymentMethod === "razorpay"}
+                                        onClick={() => setPaymentMethod("razorpay")}
+                                    >Razorpay</button>
+                                </div>
+                            )}
+                            <button
+                                type="button"
+                                className="primary-btn"
+                                disabled={Boolean(busyPlan)}
+                                onClick={() => startCheckout(selectedPlanDetails)}
+                            >
+                                {busyPlan
+                                    ? paymentMethod === "razorpay" ? "Opening secure checkout..." : "Preparing UPI details..."
+                                    : currentPlan === selectedPlan
+                                        ? `Continue to renew ${selectedPlan}`
+                                        : `Continue with ${selectedPlan}`}
+                            </button>
+                        </div>
                     ) : (
                         <p className="plans-checkout-unavailable" role="status">
                             To enable Google Pay and UPI checkout, configure <code>UPI_VPA</code> and <code>UPI_PAYEE_NAME</code> in the backend environment, then restart or redeploy the backend.

@@ -9,7 +9,8 @@ const { canAccessVideo } = require("../services/subscriptionPolicy");
 const {
     getActivePlan,
     getDailyQuota,
-    getUtcDayKey
+    getUtcDayKey,
+    isWithinDuplicateDownloadWindow
 } = require("../services/downloadPolicy");
 const { getLocalVideoPath } = require("../services/videoStorage");
 
@@ -159,11 +160,15 @@ const startDownload = async (req, res) => {
 
         const quota = getDailyQuota(user, plan, now);
         const auditData = getRequestAuditData(req);
-        const isRepeatDownload = Boolean(await Download.exists({
+        const previousCompletedDownload = await Download.findOne({
             userId: user._id,
             videoId: video._id,
             status: "completed"
-        }));
+        }).sort({ downloadedAt: -1 }).select("downloadedAt").lean();
+        const isRepeatDownload = isWithinDuplicateDownloadWindow(
+            previousCompletedDownload?.downloadedAt,
+            now
+        );
 
         const filePath = getLocalVideoPath(selectedQuality.videoUrl);
         let fileStats;
@@ -188,7 +193,7 @@ const startDownload = async (req, res) => {
             return res.status(404).json({ message: "Video file is not available for download" });
         }
 
-        if (quota.remaining <= 0) {
+        if (quota.remaining <= 0 && !isRepeatDownload) {
             await Download.create({
                 userId: user._id,
                 videoId: video._id,
@@ -225,9 +230,8 @@ const startDownload = async (req, res) => {
         });
 
         const day = getUtcDayKey(now);
-        let reservedUser = null;
-
-        reservedUser = await User.findOneAndUpdate(
+        if (!isRepeatDownload) {
+            const reservedUser = await User.findOneAndUpdate(
                 {
                     _id: user._id,
                     $or: [
@@ -257,34 +261,35 @@ const startDownload = async (req, res) => {
                 { new: true, updatePipeline: true }
             );
 
-        if (reservedUser) {
-            countedAgainstQuota = true;
-            reservationDay = day;
-            reservationUserId = user._id;
-            await Download.updateOne(
-                { _id: downloadRecord._id },
-                { $set: { countedAgainstQuota: true } }
-            );
-        } else {
-            const latestUser = await User.findById(user._id).lean();
+            if (reservedUser) {
+                countedAgainstQuota = true;
+                reservationDay = day;
+                reservationUserId = user._id;
+                await Download.updateOne(
+                    { _id: downloadRecord._id },
+                    { $set: { countedAgainstQuota: true } }
+                );
+            } else {
+                const latestUser = await User.findById(user._id).lean();
 
-            await Download.updateOne(
-                { _id: downloadRecord._id },
-                {
-                    $set: {
-                        status: "rejected",
-                        failureReason: "DAILY_QUOTA_EXCEEDED"
+                await Download.updateOne(
+                    { _id: downloadRecord._id },
+                    {
+                        $set: {
+                            status: "rejected",
+                            failureReason: "DAILY_QUOTA_EXCEEDED"
+                        }
                     }
-                }
-            );
-            const freshPlan = latestUser ? getActivePlan(latestUser, now) : "free";
-            const freshQuota = latestUser
-                ? getDailyQuota(latestUser, freshPlan, now)
-                : quota;
-            return res.status(429).json({
-                message: "Your daily download limit has been reached",
-                quota: freshQuota
-            });
+                );
+                const freshPlan = latestUser ? getActivePlan(latestUser, now) : "free";
+                const freshQuota = latestUser
+                    ? getDailyQuota(latestUser, freshPlan, now)
+                    : quota;
+                return res.status(429).json({
+                    message: "Your daily download limit has been reached",
+                    quota: freshQuota
+                });
+            }
         }
 
         const finalize = async (status, failureReason = "") => {
@@ -295,7 +300,7 @@ const startDownload = async (req, res) => {
                 );
                 if (updated.matchedCount === 0) return;
 
-                if (status === "failed") {
+                if (status === "failed" && countedAgainstQuota) {
                     await User.findOneAndUpdate(
                         {
                             _id: user._id,

@@ -33,6 +33,7 @@ function VideoPlayer({
   const controlsTimerRef = useRef(null);
   const autoplayTimerRef = useRef(null);
   const qualitySwitchRef = useRef(null);
+  const failedQualityRef = useRef(new Set());
   const lastSavedAtRef = useRef(0);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -50,6 +51,7 @@ function VideoPlayer({
   const [autoplayEnabled, setAutoplayEnabled] = useState(() => localStorage.getItem("vision-autoplay") !== "false");
   const [annotationsEnabled, setAnnotationsEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [playbackError, setPlaybackError] = useState("");
   const [completed, setCompleted] = useState(() => localStorage.getItem(initialCompletionKey) === "true");
   const completedRef = useRef(completed);
   const [captionsAvailable, setCaptionsAvailable] = useState(false);
@@ -155,12 +157,19 @@ function VideoPlayer({
 
   const changeQuality = (value) => {
     const player = videoRef.current;
+    failedQualityRef.current.clear();
+    setPlaybackError("");
     if (player) {
       qualitySwitchRef.current = { currentTime: player.currentTime, resume: !player.paused };
       saveProgress(player);
     }
     setSelectedQuality(value);
   };
+
+  useEffect(() => {
+    failedQualityRef.current.clear();
+    setPlaybackError("");
+  }, [videoId]);
 
   const showPlayerControls = useCallback(() => {
     setShowControls(true);
@@ -202,6 +211,7 @@ function VideoPlayer({
     const handleLoaded = () => {
       setDuration(Number.isFinite(player.duration) ? player.duration : 0);
       setLoading(false);
+      setPlaybackError("");
       const tracks = Array.from(player.textTracks || []);
       setCaptionsAvailable(tracks.some((track) => ["captions", "subtitles"].includes(track.kind)));
       const qualitySwitch = qualitySwitchRef.current;
@@ -376,7 +386,36 @@ function VideoPlayer({
         onClick={togglePlay}
         onDoubleClick={toggleFullscreen}
         onLoadStart={() => setLoading(true)}
-        onError={() => setLoading(false)}
+        onError={(event) => {
+          const player = event.currentTarget;
+          const currentSource = qualityOptions.find((option) => option.label === selectedQuality);
+          const currentHeight = Number(currentSource?.height) || Number.POSITIVE_INFINITY;
+          const fallback = qualityOptions
+            .filter((option) =>
+              option.label !== selectedQuality &&
+              Number(option.height) < currentHeight &&
+              !failedQualityRef.current.has(option.label)
+            )
+            .sort((left, right) => Number(right.height) - Number(left.height))[0];
+
+          setLoading(false);
+          failedQualityRef.current.add(selectedQuality);
+          if (fallback) {
+            qualitySwitchRef.current = {
+              currentTime: Number.isFinite(player.currentTime) ? player.currentTime : 0,
+              resume: playing
+            };
+            setPlaybackError(`This source could not play. Trying ${fallback.label}.`);
+            setLoading(true);
+            setSelectedQuality(fallback.label);
+            return;
+          }
+
+          const errorCode = player.error?.code;
+          setPlaybackError(errorCode === 3 || errorCode === 4
+            ? "This video format could not be decoded. Try another available quality or ask the uploader to re-encode the video."
+            : "The video could not be loaded. Check your connection and try another available quality.");
+        }}
         preload="metadata"
         playsInline
       >
@@ -409,6 +448,7 @@ function VideoPlayer({
         }}
       />
       {loading && <div className="player-loading" role="status" aria-label="Loading or buffering video"><span /></div>}
+      {playbackError && <p className="player-error" role="alert">{playbackError}</p>}
       {completed && <div className="completed-label">✓ Video completed</div>}
       {!playing && <button className="center-play-button" onClick={togglePlay} aria-label="Play video">▶</button>}
       {autoplayCountdown !== null && nextVideo && (

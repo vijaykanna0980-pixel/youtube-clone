@@ -96,6 +96,9 @@ const getConfiguredAmount = (plan, period) => {
 const getPaymentConfig = () => {
     const upiVpa = (process.env.UPI_VPA || "").trim();
     const upiPayeeName = (process.env.UPI_PAYEE_NAME || "Vydelle").trim();
+    const keyId = (process.env.RAZORPAY_KEY_ID || "").trim();
+    const keySecret = (process.env.RAZORPAY_KEY_SECRET || "").trim();
+    const razorpayEnabled = Boolean(keyId && keySecret);
 
     if (upiVpa && !/^[A-Za-z0-9._-]{2,256}@[A-Za-z0-9.-]{2,64}$/.test(upiVpa)) {
         throw new Error("UPI_VPA must be a valid UPI ID");
@@ -103,11 +106,12 @@ const getPaymentConfig = () => {
 
     return {
         currency: "INR",
-        keyId: process.env.RAZORPAY_KEY_ID || "",
-        keySecret: process.env.RAZORPAY_KEY_SECRET || "",
+        keyId,
+        keySecret,
         webhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET || "",
         upiVpa,
         upiPayeeName,
+        razorpayEnabled,
         plans: [
             {
                 plan: "free",
@@ -128,7 +132,7 @@ const getPaymentConfig = () => {
                     return {
                         ...billingPeriod,
                         amount,
-                        checkoutEnabled: Boolean(upiVpa && amount)
+                        checkoutEnabled: Boolean((upiVpa || razorpayEnabled) && amount)
                     };
                 });
                 return { ...plan, periods };
