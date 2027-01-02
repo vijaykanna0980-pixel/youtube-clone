@@ -34,6 +34,7 @@ const applyThemeToDocument = (theme) => {
 export function AuthProvider({ children }) {
     const [user, setUser] = useState(null);
     const [account, setAccount] = useState(null);
+    const [accountError, setAccountError] = useState("");
     const [loading, setLoading] = useState(true);
     const [sessionStatus, setSessionStatus] = useState("checking");
     const [pendingLogin, setPendingLogin] = useState(null);
@@ -47,6 +48,20 @@ export function AuthProvider({ children }) {
     const emailLinkCompletionRef = useRef(null);
     const firebaseUserRef = useRef(null);
     const registrationInProgressRef = useRef(false);
+
+    const fetchAccount = async (firebaseUser) => {
+        const token = await firebaseUser.getIdToken();
+        const response = await apiFetch(`${API}/me`, {
+            headers: { Authorization: `Bearer ${token}` }
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            throw new Error(data.message || "Unable to load your account");
+        }
+        setAccount(data);
+        setAccountError("");
+        return data;
+    };
 
     const applyTheme = (nextTheme) => {
         if (!["light", "dark"].includes(nextTheme)) return;
@@ -85,6 +100,7 @@ export function AuthProvider({ children }) {
         setLoading(true);
         setSessionStatus("checking");
         setSecurityError("");
+        setAccountError("");
         firebaseUserRef.current = firebaseUser;
 
         const promise = (async () => {
@@ -112,28 +128,24 @@ export function AuthProvider({ children }) {
                 }
                 setUser(null);
                 setAccount(null);
+                setAccountError("");
                 setPendingLogin({ ...data, isRegistration });
                 setSessionStatus("verification_required");
                 sessionResultRef.current = { uid: firebaseUser.uid, result: data };
                 return data;
             }
 
-            const accountResponse = await apiFetch(`${API}/me`, {
-                headers: { Authorization: `Bearer ${token}` }
-            });
-            const accountData = await accountResponse.json();
-            if (!accountResponse.ok) {
-                throw new Error(accountData.message || "Unable to load your account");
-            }
-
             setPendingLogin(null);
             setUser(firebaseUser);
-            setAccount(accountData);
             setSessionStatus("verified");
             registrationInProgressRef.current = false;
             applyTheme(data.themePreference);
             setThemeSource(data.themePreferenceSource || "automatic");
             sessionResultRef.current = { uid: firebaseUser.uid, result: data };
+            fetchAccount(firebaseUser).catch((error) => {
+                setAccount(null);
+                setAccountError(error.message || "Unable to load your account");
+            });
             return data;
         })();
         processingRef.current = { uid: firebaseUser.uid, promise };
@@ -143,6 +155,7 @@ export function AuthProvider({ children }) {
         } catch (error) {
             setUser(null);
             setAccount(null);
+            setAccountError("");
             setPendingLogin(null);
             setSessionStatus("error");
             setSecurityError(error.message);
@@ -178,6 +191,7 @@ export function AuthProvider({ children }) {
                     sessionResultRef.current = null;
                     setUser(null);
                     setAccount(null);
+                    setAccountError("");
                     setPendingLogin(null);
                     setSecurityError("");
                     setSessionStatus("signed_out");
@@ -309,6 +323,17 @@ export function AuthProvider({ children }) {
         return establishSession(firebaseUserRef.current);
     };
 
+    const retryAccountFetch = async () => {
+        if (!user) throw new Error("Sign in to load your account");
+        try {
+            return await fetchAccount(user);
+        } catch (error) {
+            setAccount(null);
+            setAccountError(error.message || "Unable to load your account");
+            throw error;
+        }
+    };
+
     const saveThemePreference = async (nextTheme) => {
         if (!user) throw new Error("Sign in to save your theme preference");
         const token = await user.getIdToken();
@@ -335,6 +360,7 @@ export function AuthProvider({ children }) {
         registrationInProgressRef.current = false;
         setUser(null);
         setAccount(null);
+        setAccountError("");
         setPendingLogin(null);
         setSecurityError("");
         setSessionStatus("signed_out");
@@ -345,6 +371,7 @@ export function AuthProvider({ children }) {
             value={{
                 user,
                 account,
+                accountError,
                 loading,
                 sessionStatus,
                 pendingLogin,
@@ -359,6 +386,7 @@ export function AuthProvider({ children }) {
                 logout,
                 resendEmailLink,
                 retryLoginVerification,
+                retryAccountFetch,
                 saveThemePreference
             }}
         >

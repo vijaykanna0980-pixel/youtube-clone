@@ -60,10 +60,12 @@ function AppIcon({ name, size = 18, className }) {
 function AppLayout() {
     const {
         user,
+        accountError,
         loading,
         sessionStatus,
         pendingLogin,
-        logout
+        logout,
+        retryAccountFetch
     } = useAuth();
     const location = useLocation();
     const navigate = useNavigate();
@@ -222,6 +224,18 @@ function AppLayout() {
                 </aside>
                 {sidebarOpen && <button className="sidebar-backdrop" aria-label="Close navigation" onClick={() => setSidebarOpen(false)} />}
                 <main className="app-content">
+                    {user && accountError && (
+                        <section className="security-auth-card" role="alert">
+                            <p className="security-error">Your account details could not be loaded: {accountError}</p>
+                            <button
+                                className="security-link-button"
+                                type="button"
+                                onClick={() => retryAccountFetch().catch(() => {})}
+                            >
+                                Retry account loading
+                            </button>
+                        </section>
+                    )}
                     <Routes>
                         <Route
                             path="/"
