@@ -26,6 +26,11 @@ const commentSchema = new mongoose.Schema(
             default: ""
         },
 
+        authorLocation: {
+            type: String,
+            default: ""
+        },
+
         text: {
             type: String,
             required: true,

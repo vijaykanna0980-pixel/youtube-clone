@@ -7,6 +7,7 @@ const CommentModeration = require("../models/CommentModeration");
 const CommentPostingState = require("../models/CommentPostingState");
 const Video = require("../models/Video");
 const User = require("../models/user");
+const { getLoginMetadata } = require("../services/loginSecurity");
 const {
     createCaptchaChallenge,
     inspectComment,
@@ -18,7 +19,7 @@ const COMMENT_WINDOW_MS = 5 * 60 * 1000;
 const MAX_COMMENT_ATTEMPTS = 3;
 
 const extractMentions = (text) => [
-    ...new Set((text.match(/@[\w]+/g) || []).map((mention) => mention.substring(1)))
+    ...new Set((text.match(/@[\p{L}\p{N}_]+/gu) || []).map((mention) => mention.substring(1)))
 ];
 
 const recordCommentAttempt = async (authorUid, now) => {
@@ -363,11 +364,16 @@ exports.createComment = async (req, res) => {
 
         let comment;
         try {
+            const metadata = getLoginMetadata(req);
+            const authorLocation = [metadata.city, metadata.state, metadata.country]
+                .filter(Boolean)
+                .join(", ");
             comment = await Comment.create({
                 videoId,
                 authorUid: uid,
                 authorName: user.name,
                 authorImage: user.profileImage,
+                authorLocation,
                 text: text.trim(),
                 language: typeof language === "string" && /^[a-z]{2}(?:-[A-Z]{2})?$/.test(language)
                     ? language
@@ -414,24 +420,87 @@ exports.getComments = async (req, res) => {
 
         const sortOptions = {
             newest: { createdAt: -1 },
-            oldest: { createdAt: 1 },
-            mostLiked: { likes: -1, createdAt: -1 }
+            oldest: { createdAt: 1 }
         };
 
-        if (!sortOptions[sort]) {
+        if (!sortOptions[sort] && !["mostLiked", "mostRelevant"].includes(sort)) {
             return res.status(400).json({
                 message: "Invalid sort option"
             });
         }
 
-        const comments = await Comment.find({
+        const commentFilter = {
             videoId,
             status: { $in: ["visible", "removed"] }
-        })
-            .sort(sortOptions[sort])
-            .limit(200)
-            .select("-reports -editHistory")
-            .lean();
+        };
+        const comments = sortOptions[sort]
+            ? await Comment.find(commentFilter)
+                .sort(sortOptions[sort])
+                .limit(200)
+                .select("-reports -editHistory")
+                .lean()
+            : await Comment.aggregate([
+                {
+                    $match: {
+                        ...commentFilter,
+                        videoId: new mongoose.Types.ObjectId(videoId)
+                    }
+                },
+                {
+                    $addFields: {
+                        likeCount: { $size: { $ifNull: ["$likes", []] } },
+                        dislikeCount: { $size: { $ifNull: ["$dislikes", []] } }
+                    }
+                },
+                {
+                    $lookup: {
+                        from: Comment.collection.name,
+                        let: { commentId: "$_id" },
+                        pipeline: [
+                            {
+                                $match: {
+                                    $expr: {
+                                        $and: [
+                                            { $eq: ["$parentComment", "$$commentId"] },
+                                            { $eq: ["$status", "visible"] }
+                                        ]
+                                    }
+                                }
+                            },
+                            { $count: "count" }
+                        ],
+                        as: "replyStats"
+                    }
+                },
+                {
+                    $addFields: {
+                        replyCount: { $ifNull: [{ $arrayElemAt: ["$replyStats.count", 0] }, 0] },
+                        relevanceScore: {
+                            $add: [
+                                { $subtract: ["$likeCount", "$dislikeCount"] },
+                                { $multiply: [{ $ifNull: [{ $arrayElemAt: ["$replyStats.count", 0] }, 0] }, 2] }
+                            ]
+                        }
+                    }
+                },
+                {
+                    $sort: sort === "mostLiked"
+                        ? { likeCount: -1, createdAt: -1 }
+                        : { relevanceScore: -1, createdAt: -1 }
+                },
+                { $limit: 200 },
+                {
+                    $project: {
+                        likeCount: 0,
+                        dislikeCount: 0,
+                        replyCount: 0,
+                        replyStats: 0,
+                        relevanceScore: 0,
+                        reports: 0,
+                        editHistory: 0
+                    }
+                }
+            ]);
 
         const commentIds = new Set(comments.map((comment) => String(comment._id)));
         let missingParents = [...new Set(
@@ -470,6 +539,7 @@ exports.getComments = async (req, res) => {
                 text: "[Comment deleted]",
                 authorName: "Deleted user",
                 authorImage: "",
+                authorLocation: "",
                 likes: [],
                 dislikes: [],
                 editHistory: []

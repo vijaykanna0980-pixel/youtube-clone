@@ -6,6 +6,32 @@ import { API_ORIGIN } from "../services/apiOrigin";
 import "./Comments.css";
 
 const API = `${API_ORIGIN}/api/comments`;
+const commentLanguages = [
+    ["en", "English"],
+    ["hi", "Hindi"],
+    ["ta", "Tamil"],
+    ["te", "Telugu"],
+    ["ml", "Malayalam"],
+    ["kn", "Kannada"],
+    ["fr", "French"],
+    ["es", "Spanish"],
+    ["de", "German"]
+];
+
+const getBrowserLanguage = () => {
+    const language = navigator.language?.split("-")[0]?.toLowerCase();
+    return commentLanguages.some(([code]) => code === language) ? language : "en";
+};
+
+const getPreferredTranslationLanguage = () => {
+    try {
+        const savedLanguage = window.localStorage.getItem("comments.translationLanguage");
+        if (commentLanguages.some(([code]) => code === savedLanguage)) return savedLanguage;
+    } catch {
+        // Use the browser language when storage is unavailable.
+    }
+    return getBrowserLanguage();
+};
 
 function Comments({ videoId }) {
     const [comments, setComments] = useState([]);
@@ -24,7 +50,8 @@ function Comments({ videoId }) {
     const [captchaAnswer, setCaptchaAnswer] = useState("");
 
     // Translation states
-    const [targetLanguage, setTargetLanguage] = useState("hi");
+    const [targetLanguage, setTargetLanguage] = useState(getPreferredTranslationLanguage);
+    const [commentLanguage, setCommentLanguage] = useState(getBrowserLanguage());
     const [translations, setTranslations] = useState({});
     const [translatingId, setTranslatingId] = useState(null);
 
@@ -139,7 +166,7 @@ function Comments({ videoId }) {
             const payload = {
                 videoId,
                 text: commentText,
-                language: "en",
+                language: commentLanguage,
                 parentComment
             };
             if (captcha) {
@@ -386,6 +413,7 @@ function Comments({ videoId }) {
                             comment.createdAt
                         ).toLocaleString()}
 
+                        {comment.authorLocation && ` · ${comment.authorLocation}`}
                         {comment.isEdited && " · Edited"}
                     </small>
                 </div>
@@ -620,23 +648,33 @@ function Comments({ videoId }) {
                     onChange={e => {
                         setTargetLanguage(e.target.value);
                         setTranslations({});
+                        try {
+                            window.localStorage.setItem("comments.translationLanguage", e.target.value);
+                        } catch {
+                            // Translation remains available for this session.
+                        }
                     }}
                 >
-                    <option value="ta">Tamil</option>
-                    <option value="en">English</option>
-                    <option value="hi">Hindi</option>
-                    <option value="te">Telugu</option>
-                    <option value="ml">Malayalam</option>
-                    <option value="kn">Kannada</option>
-                    <option value="fr">French</option>
-                    <option value="es">Spanish</option>
-                    <option value="de">German</option>
+                    {commentLanguages.map(([code, label]) => (
+                        <option key={code} value={code}>{label}</option>
+                    ))}
                 </select>
 
             </div>
 
             {/* Add comment */}
             <div className="comment-input">
+
+                <label htmlFor="comment-language">Comment language:</label>
+                <select
+                    id="comment-language"
+                    value={commentLanguage}
+                    onChange={event => setCommentLanguage(event.target.value)}
+                >
+                    {commentLanguages.map(([code, label]) => (
+                        <option key={code} value={code}>{label}</option>
+                    ))}
+                </select>
 
                 <textarea
                     placeholder="Write a comment..."
@@ -681,6 +719,7 @@ function Comments({ videoId }) {
                     <option value="newest">Newest</option>
                     <option value="oldest">Oldest</option>
                     <option value="mostLiked">Most liked</option>
+                    <option value="mostRelevant">Most relevant</option>
                 </select>
 
             </div>
